@@ -1,0 +1,9 @@
+# One-wide corridor with a single passing bay below the middle cell.
+name: corridor
+cell_size_m: 1.0
+grid:
+  - "......."
+  - "###.###"
+stations:
+  - {name: standby-west, kind: standby, at: [0, 0]}
+  - {name: standby-east, kind: standby, at: [6, 0]}

@@ -1,0 +1,35 @@
+# Distribution center sample: six shelf blocks, four cross aisles and a depot along the bottom.
+name: demo-dc
+cell_size_m: 1.0
+grid:
+  - ".........................."
+  - ".###.###.###.###.###.###.."
+  - ".###.###.###.###.###.###.."
+  - ".###.###.###.###.###.###.."
+  - ".........................."
+  - ".###.###.###.###.###.###.."
+  - ".###.###.###.###.###.###.."
+  - ".###.###.###.###.###.###.."
+  - ".........................."
+  - ".###.###.###.###.###.###.."
+  - ".###.###.###.###.###.###.."
+  - ".###.###.###.###.###.###.."
+  - ".........................."
+  - ".........................."
+stations:
+  - {name: charger-1, kind: charger, at: [1, 13]}
+  - {name: charger-2, kind: charger, at: [3, 13]}
+  - {name: charger-3, kind: charger, at: [5, 13]}
+  - {name: charger-4, kind: charger, at: [7, 13]}
+  - {name: standby-1, kind: standby, at: [10, 13]}
+  - {name: standby-2, kind: standby, at: [12, 13]}
+  - {name: standby-3, kind: standby, at: [14, 13]}
+  - {name: standby-4, kind: standby, at: [16, 13]}
+  - {name: standby-5, kind: standby, at: [18, 13]}
+  - {name: standby-6, kind: standby, at: [20, 13]}
+  - {name: dock-1, kind: dock, at: [23, 13]}
+  - {name: dock-2, kind: dock, at: [25, 13]}
+  - {name: pick-1, kind: pick_bay, at: [25, 2]}
+  - {name: pick-2, kind: pick_bay, at: [25, 5]}
+  - {name: pick-3, kind: pick_bay, at: [25, 8]}
+  - {name: pick-4, kind: pick_bay, at: [25, 10]}
