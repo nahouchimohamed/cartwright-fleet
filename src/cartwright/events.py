@@ -1,0 +1,100 @@
+"""In-process event bus and the typed events the fleet core publishes."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from cartwright.logging import get_logger
+
+log = get_logger("events")
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """Base class. ``at_s`` is the manager clock when the event happened."""
+
+    at_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class TaskStateChanged(Event):
+    task_id: str
+    old: str
+    new: str
+    robot: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RobotStateChanged(Event):
+    serial: str
+    old: str
+    new: str
+
+
+@dataclass(frozen=True, slots=True)
+class DeadlockDetected(Event):
+    robots: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DeadlockResolved(Event):
+    victim: str
+    partner: str
+    bay: str
+
+
+@dataclass(frozen=True, slots=True)
+class DeadlockUnresolved(Event):
+    robots: tuple[str, ...]
+
+
+Handler = Callable[[Any], None]
+
+
+class EventBus:
+    """Synchronous publish/subscribe. A failing subscriber never reaches the publisher."""
+
+    def __init__(self) -> None:
+        self._subscribers: list[tuple[type[Event], Handler]] = []
+        self.handler_errors = 0
+
+    def subscribe(self, event_type: type[Event], handler: Handler) -> Callable[[], None]:
+        """Call ``handler`` for events that are instances of ``event_type``.
+
+        Returns a function that removes the subscription.
+        """
+        entry = (event_type, handler)
+        self._subscribers.append(entry)
+
+        def unsubscribe() -> None:
+            if entry in self._subscribers:
+                self._subscribers.remove(entry)
+
+        return unsubscribe
+
+    def publish(self, event: Event) -> None:
+        for event_type, handler in tuple(self._subscribers):
+            if not isinstance(event, event_type):
+                continue
+            try:
+                handler(event)
+            except Exception:
+                self.handler_errors += 1
+                log.exception("event handler failed", extra={"data": {"event": event_kind(event)}})
+
+
+def event_kind(event: Event) -> str:
+    """Snake-case name of the event class, e.g. ``task_state_changed``."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", type(event).__name__).lower()
+
+
+def event_to_dict(event: Event) -> dict[str, Any]:
+    """JSON-friendly representation: the fields plus a ``kind`` discriminator."""
+    data = asdict(event)
+    for key, value in data.items():
+        if isinstance(value, tuple):
+            data[key] = list(value)
+    return {"kind": event_kind(event), **data}
