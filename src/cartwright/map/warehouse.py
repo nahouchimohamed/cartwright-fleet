@@ -66,7 +66,45 @@ class Warehouse:
             )
             for node, (x, y) in self._coords.items()
         }
-        self.stations = {station.name: station for station in stations}
+        station_list = list(stations)
+        errors = self._station_errors(station_list)
+        if errors:
+            raise MapError(errors)
+        self.stations = {station.name: station for station in station_list}
+
+    def _station_errors(self, stations: list[Station]) -> list[str]:
+        errors: list[str] = []
+        seen: set[str] = set()
+        placed: list[Station] = []
+        for station in stations:
+            if station.name in seen:
+                errors.append(f"duplicate station name {station.name!r}")
+            seen.add(station.name)
+            if station.kind not in STATION_KINDS:
+                errors.append(f"station {station.name!r} has unknown kind {station.kind!r}")
+            if station.node not in self._coords:
+                errors.append(f"station {station.name!r} is not on a free cell ({station.node})")
+            else:
+                placed.append(station)
+        if placed:
+            reached = self._reachable_from(placed[0].node)
+            for station in placed[1:]:
+                if station.node not in reached:
+                    errors.append(
+                        f"station {station.name!r} is not reachable from {placed[0].name!r}"
+                    )
+        return errors
+
+    def _reachable_from(self, start: str) -> set[str]:
+        seen = {start}
+        frontier = [start]
+        while frontier:
+            node = frontier.pop()
+            for other in self._adjacent[node]:
+                if other not in seen:
+                    seen.add(other)
+                    frontier.append(other)
+        return seen
 
     def has_node(self, node: str) -> bool:
         return node in self._coords
