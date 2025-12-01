@@ -3,22 +3,35 @@
 from __future__ import annotations
 
 import heapq
+from collections.abc import Collection
 from itertools import count
 
 from cartwright.map import Warehouse
 
+OCCUPIED_COST = 8
 
-def astar(wh: Warehouse, start: str, goal: str) -> list[str] | None:
-    """Shortest route from ``start`` to ``goal`` as a node list (both ends included).
 
-    Returns ``None`` when the goal cannot be reached. Ties are broken by heuristic value and
-    then insertion order, so the same query always gives the same route.
+def astar(
+    wh: Warehouse,
+    start: str,
+    goal: str,
+    *,
+    occupied: Collection[str] = (),
+    occupied_cost: int = OCCUPIED_COST,
+) -> list[str] | None:
+    """Cheapest route from ``start`` to ``goal`` as a node list (both ends included).
+
+    Every move costs 1. Entering a node in ``occupied`` (cells held by other robots) costs an
+    extra ``occupied_cost``, so routes avoid traffic unless the detour is longer than the
+    penalty. Returns ``None`` when the goal cannot be reached. Ties are broken by heuristic
+    value and then insertion order, so the same query always gives the same route.
     """
     for node in (start, goal):
         if not wh.has_node(node):
             raise ValueError(f"unknown node {node!r}")
     if start == goal:
         return [start]
+    penalised = occupied if isinstance(occupied, set | frozenset) else frozenset(occupied)
     ticket = count()
     first_h = wh.manhattan(start, goal)
     frontier: list[tuple[int, int, int, str]] = [(first_h, first_h, next(ticket), start)]
@@ -35,7 +48,7 @@ def astar(wh: Warehouse, start: str, goal: str) -> list[str] | None:
         for nxt in wh.neighbors(node):
             if nxt in closed:
                 continue
-            cost = best[node] + 1
+            cost = best[node] + 1 + (occupied_cost if nxt in penalised else 0)
             if cost < best.get(nxt, cost + 1):
                 best[nxt] = cost
                 parent[nxt] = node
