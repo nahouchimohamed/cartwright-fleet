@@ -2,7 +2,7 @@
 
 Every aisle cell is a node called ``x{col}y{row}``. Moving to a neighbouring node takes one
 tick. Neighbours are always listed in the order east, south, west, north so routing is
-deterministic.
+deterministic. One-way rules remove edges, so the graph is directed.
 """
 
 from __future__ import annotations
@@ -17,8 +17,9 @@ import yaml
 SHELF = "#"
 AISLE = "."
 STATION_KINDS = ("charger", "standby", "dock", "pick_bay")
-_STEPS = ((1, 0), (0, 1), (-1, 0), (0, -1))
-_ALLOWED_KEYS = {"name", "cell_size_m", "grid", "stations"}
+DIRECTIONS = {"E": (1, 0), "S": (0, 1), "W": (-1, 0), "N": (0, -1)}
+_STEPS = tuple(DIRECTIONS.values())
+_ALLOWED_KEYS = {"name", "cell_size_m", "grid", "stations", "one_way", "blocked"}
 
 
 class MapError(ValueError):
@@ -40,8 +41,22 @@ class Station:
     node: str
 
 
+@dataclass(frozen=True)
+class OneWay:
+    """Inside ``rect`` (x0, y0, x1, y1 inclusive) edges may only point along ``direction``."""
+
+    rect: tuple[int, int, int, int]
+    direction: str
+
+    def forbids(self, x: int, y: int, dx: int, dy: int) -> bool:
+        x0, y0, x1, y1 = self.rect
+        inside = x0 <= x <= x1 and y0 <= y <= y1 and x0 <= x + dx <= x1 and y0 <= y + dy <= y1
+        fx, fy = DIRECTIONS[self.direction]
+        return inside and (dx, dy) == (-fx, -fy)
+
+
 class Warehouse:
-    """Immutable grid graph with named stations."""
+    """Immutable directed grid graph with named stations."""
 
     def __init__(
         self,
@@ -49,6 +64,8 @@ class Warehouse:
         grid: Sequence[str],
         stations: Iterable[Station] = (),
         cell_size_m: float = 1.0,
+        one_way: Iterable[OneWay] = (),
+        blocked: Iterable[str] = (),
     ) -> None:
         rows = list(grid)
         _check_grid(rows)
@@ -60,17 +77,49 @@ class Warehouse:
         free = [(x, y) for y, row in enumerate(rows) for x, ch in enumerate(row) if ch == AISLE]
         self.nodes = tuple(node_id(x, y) for x, y in free)
         self._coords = {node_id(x, y): (x, y) for x, y in free}
-        self._adjacent = {
-            node: tuple(
-                other for dx, dy in _STEPS if (other := node_id(x + dx, y + dy)) in self._coords
-            )
-            for node, (x, y) in self._coords.items()
-        }
+        self.one_way = tuple(one_way)
+        self.blocked = frozenset(blocked)
+        errors = self._overlay_errors()
+        if errors:
+            raise MapError(errors)
+        self._adjacent = self._build_successors()
+        predecessors: dict[str, list[str]] = {node: [] for node in self._coords}
+        for node, targets in self._adjacent.items():
+            for other in targets:
+                predecessors[other].append(node)
+        self._predecessors = {node: tuple(found) for node, found in predecessors.items()}
         station_list = list(stations)
         errors = self._station_errors(station_list)
         if errors:
             raise MapError(errors)
         self.stations = {station.name: station for station in station_list}
+
+    def _overlay_errors(self) -> list[str]:
+        errors: list[str] = []
+        for i, rule in enumerate(self.one_way):
+            x0, y0, x1, y1 = rule.rect
+            if not (0 <= x0 <= x1 < self.width and 0 <= y0 <= y1 < self.height):
+                errors.append(f"one_way[{i}] rect {list(rule.rect)} is inverted or off the grid")
+            if rule.direction not in DIRECTIONS:
+                errors.append(f"one_way[{i}] direction {rule.direction!r} is not one of E, S, W, N")
+        for node in sorted(self.blocked - self._coords.keys()):
+            errors.append(f"blocked cell {node} is not a free cell")
+        return errors
+
+    def _build_successors(self) -> dict[str, tuple[str, ...]]:
+        successors: dict[str, tuple[str, ...]] = {}
+        for node, (x, y) in self._coords.items():
+            targets = []
+            if node not in self.blocked:
+                for dx, dy in _STEPS:
+                    other = node_id(x + dx, y + dy)
+                    if other not in self._coords or other in self.blocked:
+                        continue
+                    if any(rule.forbids(x, y, dx, dy) for rule in self.one_way):
+                        continue
+                    targets.append(other)
+            successors[node] = tuple(targets)
+        return successors
 
     def _station_errors(self, stations: list[Station]) -> list[str]:
         errors: list[str] = []
@@ -82,25 +131,28 @@ class Warehouse:
             seen.add(station.name)
             if station.kind not in STATION_KINDS:
                 errors.append(f"station {station.name!r} has unknown kind {station.kind!r}")
-            if station.node not in self._coords:
+            if station.node not in self._coords or station.node in self.blocked:
                 errors.append(f"station {station.name!r} is not on a free cell ({station.node})")
             else:
                 placed.append(station)
         if placed:
-            reached = self._reachable_from(placed[0].node)
+            first = placed[0]
+            forward = self._reach(first.node, self._adjacent)
+            backward = self._reach(first.node, self._predecessors)
             for station in placed[1:]:
-                if station.node not in reached:
-                    errors.append(
-                        f"station {station.name!r} is not reachable from {placed[0].name!r}"
-                    )
+                if station.node not in forward:
+                    errors.append(f"station {station.name!r} is not reachable from {first.name!r}")
+                if station.node not in backward:
+                    errors.append(f"station {station.name!r} cannot reach {first.name!r}")
         return errors
 
-    def _reachable_from(self, start: str) -> set[str]:
+    @staticmethod
+    def _reach(start: str, edges: Mapping[str, tuple[str, ...]]) -> set[str]:
         seen = {start}
         frontier = [start]
         while frontier:
             node = frontier.pop()
-            for other in self._adjacent[node]:
+            for other in edges[node]:
                 if other not in seen:
                     seen.add(other)
                     frontier.append(other)
@@ -117,7 +169,18 @@ class Warehouse:
         return x * self.cell_size_m, y * self.cell_size_m
 
     def neighbors(self, node: str) -> tuple[str, ...]:
+        """Nodes reachable in one move (edge direction respected)."""
         return self._adjacent[node]
+
+    def predecessors(self, node: str) -> tuple[str, ...]:
+        """Nodes from which ``node`` is reachable in one move."""
+        return self._predecessors[node]
+
+    def has_edge(self, a: str, b: str) -> bool:
+        return b in self._adjacent[a]
+
+    def is_blocked(self, node: str) -> bool:
+        return node in self.blocked
 
     def manhattan(self, a: str, b: str) -> int:
         ax, ay = self._coords[a]
@@ -165,12 +228,16 @@ def parse_warehouse(data: Mapping[str, Any]) -> Warehouse:
     grid = data.get("grid")
     if not isinstance(grid, list) or not all(isinstance(row, str) for row in grid):
         raise MapError(["grid must be a list of strings"])
-    stations = [_parse_station(entry, i) for i, entry in enumerate(data.get("stations") or [])]
+    blocked = data.get("blocked") or []
+    if not isinstance(blocked, list) or not all(isinstance(n, str) for n in blocked):
+        raise MapError(["blocked must be a list of node ids"])
     return Warehouse(
         name=str(data.get("name", "unnamed")),
         grid=grid,
-        stations=stations,
+        stations=[_parse_station(entry, i) for i, entry in enumerate(data.get("stations") or [])],
         cell_size_m=float(data.get("cell_size_m", 1.0)),
+        one_way=[_parse_one_way(entry, i) for i, entry in enumerate(data.get("one_way") or [])],
+        blocked=blocked,
     )
 
 
@@ -185,6 +252,19 @@ def _parse_station(entry: Any, index: int) -> Station:
     if not isinstance(name, str) or not isinstance(kind, str):
         raise MapError([f"{where} needs string name and kind"])
     return Station(name=name, kind=kind, node=node_id(at[0], at[1]))
+
+
+def _parse_one_way(entry: Any, index: int) -> OneWay:
+    where = f"one_way[{index}]"
+    if not isinstance(entry, Mapping):
+        raise MapError([f"{where} must be a mapping"])
+    rect = entry.get("rect")
+    if not (isinstance(rect, list) and len(rect) == 4 and all(isinstance(v, int) for v in rect)):
+        raise MapError([f"{where}.rect must be [x0, y0, x1, y1]"])
+    direction = entry.get("direction")
+    if not isinstance(direction, str):
+        raise MapError([f"{where}.direction must be one of E, S, W, N"])
+    return OneWay(rect=(rect[0], rect[1], rect[2], rect[3]), direction=direction)
 
 
 def load_warehouse(path: str | Path) -> Warehouse:

@@ -16,6 +16,10 @@ grid:
   - ".###.###.###.###.###.###.."
   - ".........................."
   - ".........................."
+# The two right-hand lanes form a one-way loop: column 24 runs south, column 25 runs north.
+one_way:
+  - {rect: [24, 0, 24, 13], direction: S}
+  - {rect: [25, 0, 25, 13], direction: N}
 stations:
   - {name: charger-1, kind: charger, at: [1, 13]}
   - {name: charger-2, kind: charger, at: [3, 13]}
