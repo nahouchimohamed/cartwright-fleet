@@ -1,0 +1,111 @@
+{
+  "topic": "order",
+  "payload": {
+    "headerId": 0,
+    "timestamp": "2026-03-02T09:30:00.000Z",
+    "version": "2.1.0",
+    "manufacturer": "acme",
+    "serialNumber": "amr-1",
+    "orderId": "task-17-a",
+    "orderUpdateId": 0,
+    "nodes": [
+      {
+        "nodeId": "x10y0",
+        "sequenceId": 0,
+        "released": true,
+        "nodePosition": {
+          "x": 10.0,
+          "y": 0.0,
+          "theta": 0.0,
+          "allowedDeviationXY": 0.25,
+          "mapId": "demo-dc"
+        },
+        "actions": []
+      },
+      {
+        "nodeId": "x11y0",
+        "sequenceId": -2,
+        "released": true,
+        "nodePosition": {
+          "x": 11.0,
+          "y": 0.0,
+          "theta": 0.0,
+          "allowedDeviationXY": 0.25,
+          "mapId": "demo-dc"
+        },
+        "actions": []
+      },
+      {
+        "nodeId": "x12y0",
+        "sequenceId": 4,
+        "released": true,
+        "nodePosition": {
+          "x": 12.0,
+          "y": 0.0,
+          "theta": 0.0,
+          "allowedDeviationXY": 0.25,
+          "mapId": "demo-dc"
+        },
+        "actions": [
+          {
+            "actionType": "pick",
+            "actionId": "act-1",
+            "blockingType": "HARD",
+            "actionParameters": [
+              {
+                "key": "sku",
+                "value": "SKU-1001"
+              },
+              {
+                "key": "qty",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "nodeId": "x13y0",
+        "sequenceId": 6,
+        "released": false,
+        "nodePosition": {
+          "x": 13.0,
+          "y": 0.0,
+          "theta": 0.0,
+          "allowedDeviationXY": 0.25,
+          "mapId": "demo-dc"
+        },
+        "actions": []
+      }
+    ],
+    "edges": [
+      {
+        "edgeId": "x10y0>x11y0",
+        "sequenceId": 1,
+        "released": true,
+        "startNodeId": "x10y0",
+        "endNodeId": "x11y0",
+        "maxSpeed": 1.5,
+        "actions": []
+      },
+      {
+        "edgeId": "x11y0>x12y0",
+        "sequenceId": 3,
+        "released": true,
+        "startNodeId": "x11y0",
+        "endNodeId": "x12y0",
+        "maxSpeed": 1.5,
+        "actions": []
+      },
+      {
+        "edgeId": "x12y0>x13y0",
+        "sequenceId": 5,
+        "released": false,
+        "startNodeId": "x12y0",
+        "endNodeId": "x13y0",
+        "maxSpeed": 1.5,
+        "actions": []
+      }
+    ]
+  }
+}

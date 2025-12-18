@@ -1,0 +1,18 @@
+{
+  "topic": "instantActions",
+  "payload": {
+    "headerId": 3,
+    "timestamp": "2026-03-02T09:30:02.000Z",
+    "version": "2.1.0",
+    "manufacturer": "acme",
+    "serialNumber": "amr-1",
+    "actions": [
+      {
+        "actionType": "cancelOrder",
+        "actionId": "ia-2",
+        "blockingType": "HARD",
+        "actionParameters": []
+      }
+    ]
+  }
+}

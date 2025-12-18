@@ -1,0 +1,11 @@
+{
+  "topic": "connection",
+  "payload": {
+    "headerId": 0,
+    "timestamp": "2026-03-02T09:00:00.000Z",
+    "version": "2.1.0",
+    "manufacturer": "acme",
+    "serialNumber": "amr-1",
+    "connectionState": "CONNECTIONBROKEN"
+  }
+}

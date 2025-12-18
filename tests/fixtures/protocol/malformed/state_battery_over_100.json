@@ -1,0 +1,63 @@
+{
+  "topic": "state",
+  "payload": {
+    "headerId": 41,
+    "timestamp": "2026-03-02T09:30:01.000Z",
+    "version": "2.1.0",
+    "manufacturer": "acme",
+    "serialNumber": "amr-1",
+    "orderId": "task-17-a",
+    "orderUpdateId": 0,
+    "lastNodeId": "x11y0",
+    "lastNodeSequenceId": 2,
+    "nodeStates": [
+      {
+        "nodeId": "x12y0",
+        "sequenceId": 4,
+        "released": true
+      },
+      {
+        "nodeId": "x13y0",
+        "sequenceId": 6,
+        "released": false
+      }
+    ],
+    "edgeStates": [
+      {
+        "edgeId": "x11y0>x12y0",
+        "sequenceId": 3,
+        "released": true
+      },
+      {
+        "edgeId": "x12y0>x13y0",
+        "sequenceId": 5,
+        "released": false
+      }
+    ],
+    "driving": true,
+    "operatingMode": "AUTOMATIC",
+    "actionStates": [
+      {
+        "actionId": "act-1",
+        "actionType": "pick",
+        "actionStatus": "WAITING"
+      }
+    ],
+    "batteryState": {
+      "batteryCharge": 187.0,
+      "charging": false
+    },
+    "errors": [],
+    "safetyState": {
+      "eStop": "NONE",
+      "fieldViolation": false
+    },
+    "agvPosition": {
+      "positionInitialized": true,
+      "x": 11.4,
+      "y": 0.0,
+      "theta": 0.0,
+      "mapId": "demo-dc"
+    }
+  }
+}

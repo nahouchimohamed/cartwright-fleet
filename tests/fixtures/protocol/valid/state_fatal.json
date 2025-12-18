@@ -1,0 +1,35 @@
+{
+  "topic": "state",
+  "payload": {
+    "headerId": 8,
+    "timestamp": "2026-03-02T09:29:00.000Z",
+    "version": "2.1.0",
+    "manufacturer": "acme",
+    "serialNumber": "amr-3",
+    "orderId": "",
+    "orderUpdateId": 0,
+    "lastNodeId": "x6y4",
+    "lastNodeSequenceId": 0,
+    "nodeStates": [],
+    "edgeStates": [],
+    "driving": false,
+    "operatingMode": "AUTOMATIC",
+    "actionStates": [],
+    "batteryState": {
+      "batteryCharge": 100.0,
+      "charging": true
+    },
+    "errors": [
+      {
+        "errorType": "driveFault",
+        "errorReferences": [],
+        "errorDescription": "left drive overcurrent",
+        "errorLevel": "FATAL"
+      }
+    ],
+    "safetyState": {
+      "eStop": "MANUAL",
+      "fieldViolation": false
+    }
+  }
+}
