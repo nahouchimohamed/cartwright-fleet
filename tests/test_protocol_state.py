@@ -3,6 +3,7 @@ import copy
 import pytest
 from pydantic import ValidationError
 
+from builders import STATE_WIRE as STATE
 from cartwright.protocol.enums import (
     ActionStatus,
     ConnectionState,
@@ -12,45 +13,6 @@ from cartwright.protocol.enums import (
     OperatingMode,
 )
 from cartwright.protocol.messages import Connection, InstantActions, State
-
-STATE = {
-    "headerId": 42,
-    "timestamp": "2026-03-02T09:30:01.000Z",
-    "version": "2.1.0",
-    "manufacturer": "acme",
-    "serialNumber": "amr-1",
-    "orderId": "o-1",
-    "orderUpdateId": 2,
-    "lastNodeId": "x3y0",
-    "lastNodeSequenceId": 6,
-    "nodeStates": [
-        {"nodeId": "x4y0", "sequenceId": 8, "released": True},
-        {"nodeId": "x5y0", "sequenceId": 10, "released": False},
-    ],
-    "edgeStates": [
-        {"edgeId": "x3y0>x4y0", "sequenceId": 7, "released": True},
-        {"edgeId": "x4y0>x5y0", "sequenceId": 9, "released": False},
-    ],
-    "driving": True,
-    "operatingMode": "AUTOMATIC",
-    "actionStates": [{"actionId": "a-1", "actionType": "pick", "actionStatus": "WAITING"}],
-    "batteryState": {"batteryCharge": 87.5, "charging": False},
-    "errors": [
-        {
-            "errorType": "obstacle",
-            "errorReferences": [{"referenceKey": "nodeId", "referenceValue": "x4y0"}],
-            "errorLevel": "WARNING",
-        }
-    ],
-    "safetyState": {"eStop": "NONE", "fieldViolation": False},
-    "agvPosition": {
-        "positionInitialized": True,
-        "x": 3.0,
-        "y": 0.0,
-        "theta": 0.0,
-        "mapId": "demo-dc",
-    },
-}
 
 
 def test_state_parses_the_spec_field_names():
