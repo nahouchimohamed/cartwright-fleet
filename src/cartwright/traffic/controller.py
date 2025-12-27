@@ -48,6 +48,10 @@ class StepResult:
     changed: tuple[str, ...] = ()
 
 
+def _stalled(track: Track) -> bool:
+    return track.blocked_by is not None and track.held_end == track.pos
+
+
 class TrafficController:
     def __init__(self, wh: Warehouse, *, lookahead: int = 4) -> None:
         if lookahead < 1:
@@ -124,15 +128,27 @@ class TrafficController:
         track.pos = index
 
     def step(self) -> StepResult:
-        """Extend the released base of every robot. Returns the robots whose base changed."""
+        """Extend the released base of every robot. Returns the robots whose base changed.
+
+        Robots take locks in contention order: higher priority first, then the longer wait, then
+        the serial. The order never depends on when robots were added.
+        """
+        order = sorted(self._tracks.values(), key=self._contention_key)
         changed = []
-        for serial in sorted(self._tracks):
-            track = self._tracks[serial]
+        for track in order:
             before = track.held_end
             self._extend(track)
             if track.held_end != before:
-                changed.append(serial)
-        return StepResult(changed=tuple(changed))
+                changed.append(track.serial)
+        for track in order:
+            track.wait_ticks = track.wait_ticks + 1 if _stalled(track) else 0
+        return StepResult(changed=tuple(sorted(changed)))
+
+    def _contention_key(self, track: Track) -> tuple[int, int, str]:
+        return (-self._effective_priority(track), -track.wait_ticks, track.serial)
+
+    def _effective_priority(self, track: Track) -> int:
+        return track.priority
 
     def _extend(self, track: Track) -> None:
         track.blocked_by = None
@@ -163,6 +179,13 @@ class TrafficController:
 
     def blocked_by(self, serial: str) -> str | None:
         return self._track(serial).blocked_by
+
+    def wait_ticks(self, serial: str) -> int:
+        """Consecutive steps the robot has been unable to release a single node ahead."""
+        return self._track(serial).wait_ticks
+
+    def priority(self, serial: str) -> int:
+        return self._effective_priority(self._track(serial))
 
     def holder(self, node: str) -> str | None:
         return self.locks.holder(node)
