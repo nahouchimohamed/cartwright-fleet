@@ -42,9 +42,14 @@ def test_find_cycles_does_not_depend_on_insertion_order():
         assert find_cycles(dict(permutation)) == expected
 
 
+def detections(events):
+    return [event for event in events if isinstance(event, DeadlockDetected)]
+
+
 @pytest.fixture
 def head_on(corridor_wh):
-    traffic = TrafficController(corridor_wh)
+    # A search depth of one cannot reach the passing bay, so the deadlock stays in place.
+    traffic = TrafficController(corridor_wh, side_step_depth=1)
     traffic.add_robot("a", "x0y0")
     traffic.add_robot("b", "x6y0")
     traffic.set_route("a", line(0, 6))
@@ -76,9 +81,8 @@ def test_no_deadlock_while_the_robots_can_still_move(head_on):
 
 def test_the_deadlock_is_reported_once_when_it_forms(head_on):
     results = drive(head_on, 20)
-    detected = [event for result in results for event in result.events]
-    assert [e.robots for e in detected] == [("a", "b")]
-    assert all(isinstance(e, DeadlockDetected) for e in detected)
+    events = [event for result in results for event in result.events]
+    assert [e.robots for e in detections(events)] == [("a", "b")]
     assert results[-1].deadlocks == (("a", "b"),)
     assert results[-1].events == ()
 
@@ -91,7 +95,9 @@ def test_four_robots_chasing_each_other_form_a_single_cycle(ring):
 
 def test_the_event_carries_the_step_time(ring):
     result = ring.step(now_s=42.5)
-    assert [(e.at_s, e.robots) for e in result.events] == [(42.5, ("r1", "r2", "r3", "r4"))]
+    assert [(e.at_s, e.robots) for e in detections(result.events)] == [
+        (42.5, ("r1", "r2", "r3", "r4"))
+    ]
 
 
 def test_a_queue_behind_a_parked_robot_is_not_a_deadlock(corridor_wh):
@@ -113,4 +119,4 @@ def test_a_cycle_that_dissolves_and_forms_again_is_reported_again(head_on):
     assert head_on.wait_for_graph() == {"b": "a"}
     head_on.set_route("a", line(4, 6))
     result = head_on.step()
-    assert [e.robots for e in result.events] == [("a", "b")]
+    assert [e.robots for e in detections(result.events)] == [("a", "b")]
