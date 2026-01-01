@@ -1,12 +1,7 @@
 import pytest
 
 from cartwright.traffic import TrafficController, TrafficError
-
-
-def line(a: int, b: int) -> list[str]:
-    """Corridor nodes from column ``a`` to column ``b`` on row 0."""
-    step = 1 if b >= a else -1
-    return [f"x{i}y0" for i in range(a, b + step, step)]
+from traffic_helpers import line
 
 
 @pytest.fixture

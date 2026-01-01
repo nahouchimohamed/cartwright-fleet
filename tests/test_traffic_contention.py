@@ -1,11 +1,7 @@
 import pytest
 
 from cartwright.traffic import TrafficController
-
-
-def line(a: int, b: int) -> list[str]:
-    step = 1 if b >= a else -1
-    return [f"x{i}y0" for i in range(a, b + step, step)]
+from traffic_helpers import line
 
 
 def head_on(corridor_wh, *, west_priority=0, east_priority=0, west="west", east="east"):
