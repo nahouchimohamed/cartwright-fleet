@@ -11,7 +11,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from cartwright.events import DeadlockDetected, Event
 from cartwright.map import Warehouse
+from cartwright.traffic.deadlock import find_cycles
 from cartwright.traffic.locks import LockTable
 
 
@@ -46,6 +48,8 @@ class Track:
 @dataclass(frozen=True, slots=True)
 class StepResult:
     changed: tuple[str, ...] = ()
+    deadlocks: tuple[tuple[str, ...], ...] = ()
+    events: tuple[Event, ...] = ()
 
 
 def _stalled(track: Track) -> bool:
@@ -60,6 +64,7 @@ class TrafficController:
         self.lookahead = lookahead
         self.locks = LockTable()
         self._tracks: dict[str, Track] = {}
+        self._reported: set[tuple[str, ...]] = set()
 
     # -- registration -------------------------------------------------------------------------
 
@@ -127,11 +132,12 @@ class TrafficController:
                 self.locks.unlock(serial, passed)
         track.pos = index
 
-    def step(self) -> StepResult:
+    def step(self, now_s: float = 0.0) -> StepResult:
         """Extend the released base of every robot. Returns the robots whose base changed.
 
         Robots take locks in contention order: higher priority first, then the longer wait, then
-        the serial. The order never depends on when robots were added.
+        the serial. The order never depends on when robots were added. Deadlocks (cycles in the
+        wait-for graph) are reported once, in the step that first sees them.
         """
         order = sorted(self._tracks.values(), key=self._contention_key)
         changed = []
@@ -142,7 +148,27 @@ class TrafficController:
                 changed.append(track.serial)
         for track in order:
             track.wait_ticks = track.wait_ticks + 1 if _stalled(track) else 0
-        return StepResult(changed=tuple(sorted(changed)))
+        cycles = self.deadlocks()
+        events: list[Event] = [
+            DeadlockDetected(at_s=now_s, robots=cycle)
+            for cycle in cycles
+            if cycle not in self._reported
+        ]
+        self._reported = set(cycles)
+        return StepResult(
+            changed=tuple(sorted(changed)), deadlocks=tuple(cycles), events=tuple(events)
+        )
+
+    def wait_for_graph(self) -> dict[str, str]:
+        """Stalled robot to the robot holding the node it needs next."""
+        return {
+            track.serial: track.blocked_by
+            for track in self._tracks.values()
+            if _stalled(track) and track.blocked_by is not None
+        }
+
+    def deadlocks(self) -> list[tuple[str, ...]]:
+        return find_cycles(self.wait_for_graph())
 
     def _contention_key(self, track: Track) -> tuple[int, int, str]:
         return (-self._effective_priority(track), -track.wait_ticks, track.serial)
