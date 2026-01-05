@@ -1,0 +1,334 @@
+"""Node-lock traffic control.
+
+Every robot holds the lock on its current node and, each step, extends its locks along its
+route up to ``lookahead`` nodes ahead, stopping at the first node another robot holds. The locked
+prefix is the released *base* of the robot's order; the rest of the route is the *horizon*.
+A node is unlocked once the robot has driven past it.
+
+When robots wait on each other in a cycle, the lowest priority robot steps aside into a free
+node off every route (a *detour*) and resumes once the robot it yielded to has passed.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from cartwright.events import DeadlockDetected, DeadlockResolved, DeadlockUnresolved, Event
+from cartwright.map import Warehouse
+from cartwright.routing import astar
+from cartwright.traffic.deadlock import find_cycles
+from cartwright.traffic.locks import LockTable
+from cartwright.traffic.sidestep import find_side_step
+
+
+class TrafficError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class Detour:
+    """A temporary side-step. ``goal`` is restored once ``partner`` has passed."""
+
+    goal: str
+    partner: str
+    bay: str
+
+
+@dataclass(slots=True)
+class Track:
+    serial: str
+    route: list[str]
+    pos: int = 0
+    held_end: int = 0
+    priority: int = 0
+    wait_ticks: int = 0
+    blocked_by: str | None = None
+    detour: Detour | None = None
+
+    @property
+    def node(self) -> str:
+        return self.route[self.pos]
+
+    @property
+    def released(self) -> tuple[str, ...]:
+        """Nodes the robot may drive through, starting at its current node."""
+        return tuple(self.route[self.pos : self.held_end + 1])
+
+    @property
+    def remaining(self) -> tuple[str, ...]:
+        return tuple(self.route[self.pos :])
+
+    @property
+    def arrived(self) -> bool:
+        return self.pos == len(self.route) - 1
+
+
+@dataclass(frozen=True, slots=True)
+class StepResult:
+    changed: tuple[str, ...] = ()
+    """Robots whose released base grew or shrank."""
+    rerouted: tuple[str, ...] = ()
+    """Robots whose route was replaced by traffic control (detours)."""
+    deadlocks: tuple[tuple[str, ...], ...] = ()
+    events: tuple[Event, ...] = ()
+
+
+def _stalled(track: Track) -> bool:
+    return track.blocked_by is not None and track.held_end == track.pos
+
+
+class TrafficController:
+    def __init__(self, wh: Warehouse, *, lookahead: int = 4, side_step_depth: int = 6) -> None:
+        if lookahead < 1:
+            raise ValueError("lookahead must be at least 1")
+        if side_step_depth < 1:
+            raise ValueError("side_step_depth must be at least 1")
+        self.wh = wh
+        self.lookahead = lookahead
+        self.side_step_depth = side_step_depth
+        self.locks = LockTable()
+        self._tracks: dict[str, Track] = {}
+        self._stations = frozenset(station.node for station in wh.stations.values())
+        self._reported: set[tuple[str, ...]] = set()
+        self._unresolved: set[tuple[str, ...]] = set()
+
+    # -- registration -------------------------------------------------------------------------
+
+    def add_robot(self, serial: str, node: str, *, priority: int = 0) -> None:
+        if serial in self._tracks:
+            raise TrafficError(f"{serial} is already tracked")
+        if not self.wh.has_node(node):
+            raise TrafficError(f"unknown node {node!r}")
+        if not self.locks.try_lock(serial, node):
+            raise TrafficError(f"{node} is held by {self.locks.holder(node)}")
+        self._tracks[serial] = Track(serial, [node], priority=priority)
+
+    def remove_robot(self, serial: str) -> None:
+        self._track(serial)
+        self.locks.release_all(serial)
+        del self._tracks[serial]
+
+    def set_route(self, serial: str, route: Sequence[str], *, priority: int | None = None) -> None:
+        """Replace the robot's route. It must start at the robot's current node.
+
+        Locks that still lie on the new route are kept; the others are released. Only call this
+        while the robot is not driving beyond the nodes the new route keeps. Any detour in
+        progress is dropped.
+        """
+        track = self._track(serial)
+        new = list(route)
+        if not new or new[0] != track.node:
+            raise TrafficError(f"route of {serial} must start at its node {track.node}")
+        for a, b in zip(new, new[1:], strict=False):
+            if not self.wh.has_edge(a, b):
+                raise TrafficError(f"no edge from {a} to {b}")
+        self._install_route(track, new)
+        track.detour = None
+        if priority is not None:
+            track.priority = priority
+
+    def clear_route(self, serial: str) -> None:
+        """The robot stands still at its node; locks ahead of it are released."""
+        self.set_route(serial, [self._track(serial).node])
+
+    def _install_route(self, track: Track, new: list[str]) -> None:
+        held = track.route[track.pos : track.held_end + 1]
+        keep = 0
+        while keep < min(len(held), len(new)) and held[keep] == new[keep]:
+            keep += 1
+        for node in held[keep:]:
+            self.locks.unlock(track.serial, node)
+        track.route = new
+        track.pos = 0
+        track.held_end = keep - 1
+        track.wait_ticks = 0
+        track.blocked_by = None
+
+    # -- movement -----------------------------------------------------------------------------
+
+    def advance(self, serial: str, node: str) -> None:
+        """The robot reports ``node`` as its last reached node; nodes behind it are unlocked."""
+        track = self._track(serial)
+        if node == track.node:
+            return
+        try:
+            index = track.route.index(node, track.pos)
+        except ValueError:
+            raise TrafficError(f"{serial} reported {node}, which is not on its route") from None
+        if index > track.held_end:
+            raise TrafficError(f"{serial} reported {node}, beyond its released nodes")
+        ahead = set(track.route[index : track.held_end + 1])
+        for passed in track.route[track.pos : index]:
+            if passed not in ahead:
+                self.locks.unlock(serial, passed)
+        track.pos = index
+
+    def step(self, now_s: float = 0.0) -> StepResult:
+        """Extend the released base of every robot and resolve deadlocks.
+
+        Robots take locks in contention order: higher priority first, then the longer wait, then
+        the serial. The order never depends on when robots were added. A deadlock (a cycle in the
+        wait-for graph) is reported once, in the step that first sees it; the lowest priority
+        robot with room to step aside is sent into a detour.
+        """
+        before = {serial: track.released for serial, track in self._tracks.items()}
+        rerouted: set[str] = set()
+        self._resume_detours(rerouted)
+        for track in sorted(self._tracks.values(), key=self._contention_key):
+            self._extend(track)
+        for track in self._tracks.values():
+            track.wait_ticks = track.wait_ticks + 1 if _stalled(track) else 0
+        cycles = self.deadlocks()
+        events: list[Event] = [
+            DeadlockDetected(at_s=now_s, robots=cycle)
+            for cycle in cycles
+            if cycle not in self._reported
+        ]
+        self._reported = set(cycles)
+        events.extend(self._resolve(cycles, now_s, rerouted))
+        changed = sorted(
+            serial for serial, track in self._tracks.items() if track.released != before.get(serial)
+        )
+        return StepResult(
+            changed=tuple(changed),
+            rerouted=tuple(sorted(rerouted)),
+            deadlocks=tuple(cycles),
+            events=tuple(events),
+        )
+
+    def wait_for_graph(self) -> dict[str, str]:
+        """Stalled robot to the robot holding the node it needs next."""
+        return {
+            track.serial: track.blocked_by
+            for track in self._tracks.values()
+            if _stalled(track) and track.blocked_by is not None
+        }
+
+    def deadlocks(self) -> list[tuple[str, ...]]:
+        return find_cycles(self.wait_for_graph())
+
+    def _contention_key(self, track: Track) -> tuple[int, int, str]:
+        return (-self._effective_priority(track), -track.wait_ticks, track.serial)
+
+    def _effective_priority(self, track: Track) -> int:
+        return track.priority
+
+    def _extend(self, track: Track) -> None:
+        track.blocked_by = None
+        limit = min(len(track.route) - 1, track.pos + self.lookahead)
+        while track.held_end < limit:
+            node = track.route[track.held_end + 1]
+            if not self.locks.try_lock(track.serial, node):
+                track.blocked_by = self.locks.holder(node)
+                break
+            track.held_end += 1
+
+    # -- deadlock resolution ------------------------------------------------------------------
+
+    def _resolve(
+        self, cycles: list[tuple[str, ...]], now_s: float, rerouted: set[str]
+    ) -> list[Event]:
+        events: list[Event] = []
+        unresolved: set[tuple[str, ...]] = set()
+        for cycle in cycles:
+            for serial in sorted(cycle, key=self._victim_key):
+                track = self._tracks[serial]
+                path = self._plan_side_step(track)
+                if path is None:
+                    continue
+                partner = track.blocked_by
+                assert partner is not None
+                self._begin_detour(track, path, partner)
+                rerouted.add(serial)
+                events.append(
+                    DeadlockResolved(at_s=now_s, victim=serial, partner=partner, bay=path[-1])
+                )
+                break
+            else:
+                unresolved.add(cycle)
+                if cycle not in self._unresolved:
+                    events.append(DeadlockUnresolved(at_s=now_s, robots=cycle))
+        self._unresolved = unresolved
+        return events
+
+    def _victim_key(self, serial: str) -> tuple[int, int, str]:
+        """Lowest priority first; of equals the robot that has waited less yields."""
+        track = self._tracks[serial]
+        return (self._effective_priority(track), track.wait_ticks, serial)
+
+    def _plan_side_step(self, track: Track) -> list[str] | None:
+        avoid = set(self._stations)
+        for other in self._tracks.values():
+            avoid.update(other.remaining)
+        return find_side_step(
+            self.wh,
+            track.node,
+            usable=lambda node: self.locks.available_to(track.serial, node),
+            avoid=avoid,
+            max_depth=self.side_step_depth,
+        )
+
+    def _begin_detour(self, track: Track, path: list[str], partner: str) -> None:
+        goal = track.detour.goal if track.detour else track.route[-1]
+        self._install_route(track, path)
+        track.detour = Detour(goal=goal, partner=partner, bay=path[-1])
+        self._extend(track)
+
+    def _resume_detours(self, rerouted: set[str]) -> None:
+        for serial in sorted(self._tracks):
+            track = self._tracks[serial]
+            detour = track.detour
+            if detour is None or not track.arrived:
+                continue
+            partner = self._tracks.get(detour.partner)
+            ahead = set(partner.route[partner.pos + 1 :]) if partner else set()
+            held = {n for n, holder in self.locks.snapshot().items() if holder != serial}
+            route = astar(self.wh, track.node, detour.goal, occupied=held | ahead)
+            if route is None:
+                track.detour = None
+                continue
+            if ahead.intersection(route[1:]):
+                continue
+            self._install_route(track, route)
+            track.detour = None
+            rerouted.add(serial)
+
+    # -- queries ------------------------------------------------------------------------------
+
+    def robots(self) -> list[str]:
+        return sorted(self._tracks)
+
+    def has_robot(self, serial: str) -> bool:
+        return serial in self._tracks
+
+    def position(self, serial: str) -> str:
+        return self._track(serial).node
+
+    def released(self, serial: str) -> tuple[str, ...]:
+        return self._track(serial).released
+
+    def remaining(self, serial: str) -> tuple[str, ...]:
+        return self._track(serial).remaining
+
+    def blocked_by(self, serial: str) -> str | None:
+        return self._track(serial).blocked_by
+
+    def wait_ticks(self, serial: str) -> int:
+        """Consecutive steps the robot has been unable to release a single node ahead."""
+        return self._track(serial).wait_ticks
+
+    def priority(self, serial: str) -> int:
+        return self._effective_priority(self._track(serial))
+
+    def detour(self, serial: str) -> Detour | None:
+        return self._track(serial).detour
+
+    def holder(self, node: str) -> str | None:
+        return self.locks.holder(node)
+
+    def _track(self, serial: str) -> Track:
+        try:
+            return self._tracks[serial]
+        except KeyError:
+            raise TrafficError(f"unknown robot {serial}") from None
