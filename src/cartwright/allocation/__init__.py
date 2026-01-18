@@ -10,16 +10,30 @@ from cartwright.allocation.costs import (
     pair_cost,
     task_distance,
 )
+from cartwright.allocation.strategies import (
+    AllocationStrategy,
+    GreedyStrategy,
+    HungarianStrategy,
+    UnknownStrategy,
+    get_strategy,
+    strategy_names,
+)
 
 __all__ = [
     "INFEASIBLE",
     "AllocationContext",
+    "AllocationStrategy",
     "Capabilities",
+    "GreedyStrategy",
+    "HungarianStrategy",
     "RobotView",
+    "UnknownStrategy",
     "cost_matrix",
+    "get_strategy",
     "infeasibility",
     "mismatch",
     "pair_cost",
     "satisfies",
+    "strategy_names",
     "task_distance",
 ]

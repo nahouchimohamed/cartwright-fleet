@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 from scipy.optimize import linear_sum_assignment
@@ -48,3 +48,50 @@ class HungarianStrategy:
             for row, col in zip(rows, cols, strict=True)
             if costs[row][col] < INFEASIBLE
         }
+
+
+class GreedyStrategy:
+    """Tasks in priority order, each to the nearest feasible robot that is still free."""
+
+    name = "greedy"
+
+    def assign(
+        self, robots: Sequence[RobotView], tasks: Sequence[Task], ctx: AllocationContext
+    ) -> dict[str, str]:
+        robots, tasks = ordered_robots(robots), ordered_tasks(tasks)
+        costs = cost_matrix(robots, tasks, ctx)
+        free = set(range(len(robots)))
+        assignment: dict[str, str] = {}
+        for row, task in enumerate(tasks):
+            options = [
+                (costs[row][col], col) for col in sorted(free) if costs[row][col] < INFEASIBLE
+            ]
+            if not options:
+                continue
+            _, col = min(options)
+            assignment[task.id] = robots[col].serial
+            free.discard(col)
+        return assignment
+
+
+class UnknownStrategy(ValueError):
+    pass
+
+
+STRATEGIES: dict[str, Callable[[], AllocationStrategy]] = {
+    HungarianStrategy.name: HungarianStrategy,
+    GreedyStrategy.name: GreedyStrategy,
+}
+
+
+def strategy_names() -> list[str]:
+    return sorted(STRATEGIES)
+
+
+def get_strategy(name: str) -> AllocationStrategy:
+    try:
+        return STRATEGIES[name]()
+    except KeyError:
+        raise UnknownStrategy(
+            f"unknown allocation strategy {name!r}; choose one of {', '.join(strategy_names())}"
+        ) from None

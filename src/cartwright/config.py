@@ -38,6 +38,7 @@ class ServerConfig(_Section):
 class FleetConfig(_Section):
     tick_s: float = Field(1.0, gt=0)
     heartbeat_timeout_s: float = Field(10.0, gt=0)
+    strategy: Literal["hungarian", "greedy"] = "hungarian"
 
 
 class TrafficConfig(_Section):
