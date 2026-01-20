@@ -12,6 +12,7 @@ from cartwright.allocation.costs import (
 )
 from cartwright.allocation.strategies import (
     AllocationStrategy,
+    AuctionStrategy,
     GreedyStrategy,
     HungarianStrategy,
     UnknownStrategy,
@@ -23,6 +24,7 @@ __all__ = [
     "INFEASIBLE",
     "AllocationContext",
     "AllocationStrategy",
+    "AuctionStrategy",
     "Capabilities",
     "GreedyStrategy",
     "HungarianStrategy",

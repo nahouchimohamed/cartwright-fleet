@@ -100,12 +100,12 @@ def test_hungarian_never_costs_more_than_greedy_on_the_demo_layout(demo_wh):
 def test_registry_builds_strategies_by_name():
     assert isinstance(get_strategy("hungarian"), HungarianStrategy)
     assert isinstance(get_strategy("greedy"), GreedyStrategy)
-    assert strategy_names() == ["greedy", "hungarian"]
+    assert strategy_names() == ["auction", "greedy", "hungarian"]
 
 
 def test_unknown_strategy_lists_the_choices():
     with pytest.raises(
-        UnknownStrategy, match="unknown allocation strategy 'nearest'.*greedy, hungarian"
+        UnknownStrategy, match="unknown allocation strategy 'nearest'.*auction, greedy, hungarian"
     ):
         get_strategy("nearest")
 

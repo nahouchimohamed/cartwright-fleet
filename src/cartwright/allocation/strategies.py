@@ -7,6 +7,7 @@ from typing import Protocol
 
 from scipy.optimize import linear_sum_assignment
 
+from cartwright.allocation.auction import solve_assignment
 from cartwright.allocation.costs import INFEASIBLE, AllocationContext, RobotView, cost_matrix
 from cartwright.tasks import Task
 
@@ -74,6 +75,41 @@ class GreedyStrategy:
         return assignment
 
 
+class AuctionStrategy:
+    """Auction algorithm on the cost matrix: Hungarian's optimum without a global solver.
+
+    The matrix is padded to a square with idle rows or columns. Pairs a robot cannot serve cost
+    more than any complete assignment of feasible pairs, so as many tasks as possible are served
+    before cost is minimised, and unservable pairs are dropped from the result.
+    """
+
+    name = "auction"
+
+    def assign(
+        self, robots: Sequence[RobotView], tasks: Sequence[Task], ctx: AllocationContext
+    ) -> dict[str, str]:
+        robots, tasks = ordered_robots(robots), ordered_tasks(tasks)
+        if not robots or not tasks:
+            return {}
+        costs = cost_matrix(robots, tasks, ctx)
+        feasible = [cost for row in costs for cost in row if cost < INFEASIBLE]
+        if not feasible:
+            return {}
+        size = max(len(robots), len(tasks))
+        penalty = (max(feasible) + 1) * (size + 1)
+        benefit = [[0.0] * size for _ in range(size)]
+        for row in range(len(tasks)):
+            for col in range(len(robots)):
+                cost = costs[row][col]
+                benefit[row][col] = -(cost if cost < INFEASIBLE else penalty)
+        columns = solve_assignment(benefit)
+        return {
+            tasks[row].id: robots[col].serial
+            for row, col in enumerate(columns[: len(tasks)])
+            if col < len(robots) and costs[row][col] < INFEASIBLE
+        }
+
+
 class UnknownStrategy(ValueError):
     pass
 
@@ -81,6 +117,7 @@ class UnknownStrategy(ValueError):
 STRATEGIES: dict[str, Callable[[], AllocationStrategy]] = {
     HungarianStrategy.name: HungarianStrategy,
     GreedyStrategy.name: GreedyStrategy,
+    AuctionStrategy.name: AuctionStrategy,
 }
 
 
