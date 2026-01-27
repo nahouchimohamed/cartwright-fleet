@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from cartwright.protocol.messages import Action, Edge, Node, NodePosition, Order
+from cartwright.protocol.headers import format_timestamp
+from cartwright.protocol.messages import Action, Edge, Node, NodePosition, Order, State
 
 STAMP = "2026-03-02T09:30:00.000Z"
 
@@ -93,3 +94,44 @@ STATE_WIRE: dict[str, Any] = {
         "mapId": "demo-dc",
     },
 }
+
+
+def make_state(
+    serial: str = "amr-1",
+    *,
+    at_s: float = 0.0,
+    header_id: int = 0,
+    node: str = "x0y0",
+    sequence_id: int = 0,
+    battery: float = 90.0,
+    charging: bool = False,
+    mode: str = "AUTOMATIC",
+    errors: Sequence[dict[str, Any]] = (),
+    order_id: str = "",
+    update_id: int = 0,
+    nodes: Sequence[dict[str, Any]] = (),
+    edges: Sequence[dict[str, Any]] = (),
+    actions: Sequence[dict[str, Any]] = (),
+    driving: bool = False,
+) -> State:
+    """An idle robot report: no order, no open actions, at ``node``."""
+    return State.model_validate(
+        {
+            "headerId": header_id,
+            "timestamp": format_timestamp(at_s),
+            "manufacturer": "acme",
+            "serialNumber": serial,
+            "orderId": order_id,
+            "orderUpdateId": update_id,
+            "lastNodeId": node,
+            "lastNodeSequenceId": sequence_id,
+            "nodeStates": list(nodes),
+            "edgeStates": list(edges),
+            "driving": driving,
+            "operatingMode": mode,
+            "actionStates": list(actions),
+            "batteryState": {"batteryCharge": battery, "charging": charging},
+            "errors": list(errors),
+            "safetyState": {"eStop": "NONE", "fieldViolation": False},
+        }
+    )
