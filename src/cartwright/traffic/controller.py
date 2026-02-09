@@ -137,8 +137,10 @@ class TrafficController:
         keep = 0
         while keep < min(len(held), len(new)) and held[keep] == new[keep]:
             keep += 1
-        for node in held[keep:]:
-            self.locks.unlock(track.serial, node)
+        kept = set(new[:keep])
+        for node in dict.fromkeys(held[keep:]):
+            if node not in kept:
+                self.locks.unlock(track.serial, node)
         track.route = new
         track.pos = 0
         track.held_end = keep - 1
@@ -159,7 +161,7 @@ class TrafficController:
         if index > track.held_end:
             raise TrafficError(f"{serial} reported {node}, beyond its released nodes")
         ahead = set(track.route[index : track.held_end + 1])
-        for passed in track.route[track.pos : index]:
+        for passed in dict.fromkeys(track.route[track.pos : index]):
             if passed not in ahead:
                 self.locks.unlock(serial, passed)
         track.pos = index
