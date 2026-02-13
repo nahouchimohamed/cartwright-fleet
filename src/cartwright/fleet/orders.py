@@ -57,18 +57,35 @@ def node_action(action_id: str, stop: Stop) -> Action | None:
     )
 
 
+def per_stop_actions(order_id: str, stops: Sequence[Stop]) -> tuple[tuple[Action, ...], ...]:
+    """The actions of every stop, in stop order. Action ids are ``<orderId>-a<stop number>``."""
+    found = []
+    for number, stop in enumerate(stops):
+        action = node_action(f"{order_id}-a{number}", stop)
+        found.append((action,) if action is not None else ())
+    return tuple(found)
+
+
+def actions_by_index(
+    positions: Sequence[int | None], per_stop: Sequence[Sequence[Action]]
+) -> dict[int, tuple[Action, ...]]:
+    """Group stop actions by the route index of their stop; stops off the route are skipped."""
+    if len(positions) != len(per_stop):
+        raise OrderBuildError(f"{len(per_stop)} stops but {len(positions)} route indices")
+    grouped: dict[int, list[Action]] = {}
+    for position, actions in zip(positions, per_stop, strict=True):
+        if position is not None and actions:
+            grouped.setdefault(position, []).extend(actions)
+    return {index: tuple(actions) for index, actions in grouped.items()}
+
+
 def stop_actions(
     order_id: str, stops: Sequence[Stop], stop_indices: Sequence[int]
 ) -> dict[int, tuple[Action, ...]]:
-    """Node actions keyed by route index. Action ids are ``<orderId>-a<stop number>``."""
+    """Node actions keyed by route index."""
     if len(stops) != len(stop_indices):
         raise OrderBuildError(f"{len(stops)} stops but {len(stop_indices)} route indices")
-    grouped: dict[int, list[Action]] = {}
-    for number, (stop, index) in enumerate(zip(stops, stop_indices, strict=True)):
-        action = node_action(f"{order_id}-a{number}", stop)
-        if action is not None:
-            grouped.setdefault(index, []).append(action)
-    return {index: tuple(actions) for index, actions in grouped.items()}
+    return actions_by_index(stop_indices, per_stop_actions(order_id, stops))
 
 
 class OrderBuilder:

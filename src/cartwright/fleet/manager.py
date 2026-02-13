@@ -1,0 +1,439 @@
+"""The fleet manager.
+
+``FleetManager`` is a synchronous state machine. Tasks come in through :meth:`submit`, robot
+messages through :meth:`on_message`, and :meth:`tick` turns everything that happened since the
+last tick into the messages to send. Time is whatever the caller passes in. Nothing here sleeps,
+reads a clock or draws a random number, so a run can be replayed exactly.
+
+One tick, in order: robots that went silent are marked lost, reported positions move the traffic
+controller forward and finished stops complete tasks, idle robots are matched with queued tasks,
+the traffic controller releases the next nodes of every route, and each robot whose released base
+grew gets an order or an order update.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from cartwright.allocation import AllocationContext, Capabilities, get_strategy
+from cartwright.config import Settings
+from cartwright.events import EventBus, RobotStateChanged, TaskStateChanged
+from cartwright.fleet.orders import (
+    DEFAULT_MANUFACTURER,
+    OrderBuilder,
+    actions_by_index,
+    per_stop_actions,
+)
+from cartwright.fleet.outbound import Outbound
+from cartwright.fleet.registry import RobotRecord, RobotRegistry
+from cartwright.logging import get_logger, log_context
+from cartwright.map import MapError, Warehouse
+from cartwright.protocol.codec import CodecError, parse_payload
+from cartwright.protocol.enums import ActionStatus, Topic
+from cartwright.protocol.headers import HeaderCounter
+from cartwright.protocol.messages import Action, Connection, Order, State
+from cartwright.routing import route_through
+from cartwright.tasks import Task, TaskState
+from cartwright.traffic import TrafficController, TrafficError
+
+log = get_logger("fleet")
+
+
+class TaskRejected(ValueError):
+    """The task cannot be accepted as submitted."""
+
+
+class DuplicateTask(TaskRejected):
+    def __init__(self, existing: Task) -> None:
+        super().__init__(
+            f"external_ref {existing.external_ref!r} already belongs to task {existing.id}"
+        )
+        self.existing = existing
+
+
+@dataclass(slots=True)
+class Dispatch:
+    """A task a robot is working on and the order that carries it out.
+
+    ``nodes`` is the route counted from the first node of the order, so index ``i`` has
+    sequenceId ``2 * i``. The traffic controller holds the same route starting at ``anchor``
+    (it is re-based when traffic control replaces the route). ``stop_pos[k]`` is where stop
+    ``k`` lies on ``nodes``, or ``None`` while a detour has taken the robot off that part.
+    """
+
+    task_id: str
+    order_id: str
+    nodes: list[str]
+    stop_nodes: tuple[str, ...]
+    stop_actions: tuple[tuple[Action, ...], ...]
+    stop_pos: list[int | None]
+    anchor: int = 0
+    done: int = 0
+    sent: Order | None = None
+    sent_end: int = -1
+    accepted: bool = False
+    route_changed: bool = False
+
+
+class FleetManager:
+    def __init__(
+        self,
+        wh: Warehouse,
+        settings: Settings | None = None,
+        *,
+        bus: EventBus | None = None,
+        manufacturer: str = DEFAULT_MANUFACTURER,
+    ) -> None:
+        self.wh = wh
+        self.settings = settings or Settings()
+        self.bus = bus or EventBus()
+        config = self.settings
+        self.registry = RobotRegistry(config.fleet.heartbeat_timeout_s)
+        self.traffic = TrafficController(
+            wh, lookahead=config.traffic.lookahead, side_step_depth=config.traffic.side_step_depth
+        )
+        self.strategy = get_strategy(config.fleet.strategy)
+        self.ctx = AllocationContext.for_warehouse(
+            wh,
+            min_task_battery=config.battery.min_task,
+            drain_per_node=config.battery.drain_per_node,
+        )
+        self.headers = HeaderCounter()
+        self.builder = OrderBuilder(wh, manufacturer=manufacturer, headers=self.headers)
+        self.now_s = 0.0
+        self.ticks = 0
+        self.rejected_messages = 0
+        self._tasks: dict[str, Task] = {}
+        self._refs: dict[str, str] = {}
+        self._dispatch: dict[str, Dispatch] = {}
+        self._status: dict[str, str] = {}
+        self._task_seq = 0
+        self._order_seq = 0
+        self._out: list[Outbound] = []
+
+    # -- tasks --------------------------------------------------------------------------------
+
+    def submit(self, task: Task, now_s: float | None = None) -> Task:
+        """Queue ``task``. An id is assigned when it has none.
+
+        Raises :class:`DuplicateTask` when its ``external_ref`` is already known, and
+        :class:`TaskRejected` when a stop is off the map or cannot be reached.
+        """
+        now = self.now_s if now_s is None else now_s
+        if task.state is not TaskState.QUEUED:
+            raise TaskRejected(f"a new task must be QUEUED, not {task.state.value}")
+        if task.external_ref is not None and task.external_ref in self._refs:
+            raise DuplicateTask(self._tasks[self._refs[task.external_ref]])
+        if task.id and task.id in self._tasks:
+            raise TaskRejected(f"task id {task.id!r} already exists")
+        self._check_stops(task)
+        if not task.id:
+            task.id = self._next_task_id()
+        task.created_at_s = task.updated_at_s = now
+        self._tasks[task.id] = task
+        if task.external_ref is not None:
+            self._refs[task.external_ref] = task.id
+        self.bus.publish(TaskStateChanged(at_s=now, task_id=task.id, old="NEW", new="QUEUED"))
+        return task
+
+    def task(self, task_id: str) -> Task | None:
+        return self._tasks.get(task_id)
+
+    def task_by_ref(self, external_ref: str) -> Task | None:
+        task_id = self._refs.get(external_ref)
+        return self._tasks[task_id] if task_id else None
+
+    def tasks(self, state: TaskState | None = None) -> list[Task]:
+        """All tasks in submission order, optionally only those in ``state``."""
+        return [t for t in self._tasks.values() if state is None or t.state is state]
+
+    def task_of(self, serial: str) -> Task | None:
+        """The task ``serial`` is working on."""
+        dispatch = self._dispatch.get(serial)
+        return self._tasks[dispatch.task_id] if dispatch else None
+
+    def _check_stops(self, task: Task) -> None:
+        nodes = []
+        for stop in task.stops:
+            try:
+                nodes.append(self.wh.resolve(stop.location))
+            except MapError as exc:
+                raise TaskRejected(str(exc)) from exc
+        for node in nodes:
+            if self.wh.is_blocked(node):
+                raise TaskRejected(f"stop {node} is blocked")
+        for a, b in zip(nodes, nodes[1:], strict=False):
+            if self.ctx.distance(a, b) is None:
+                raise TaskRejected(f"{b} cannot be reached from {a}")
+
+    def _next_task_id(self) -> str:
+        while True:
+            self._task_seq += 1
+            task_id = f"t-{self._task_seq:05d}"
+            if task_id not in self._tasks:
+                return task_id
+
+    def _transition(
+        self, task: Task, new: TaskState, *, robot: str | None = None, reason: str | None = None
+    ) -> None:
+        old = task.transition(new, self.now_s, robot=robot, reason=reason)
+        self.bus.publish(
+            TaskStateChanged(
+                at_s=self.now_s, task_id=task.id, old=old.value, new=new.value, robot=task.robot
+            )
+        )
+
+    # -- robots -------------------------------------------------------------------------------
+
+    def register_robot(self, serial: str, capabilities: Capabilities | None = None) -> RobotRecord:
+        """Declare a robot before it connects, with the capabilities it offers."""
+        return self.registry.register(serial, capabilities)
+
+    def on_message(
+        self, serial: str, topic: Topic | str, payload: dict, now_s: float | None = None
+    ) -> None:
+        """Take a message from a robot. Invalid messages are counted and dropped."""
+        now = self.now_s if now_s is None else now_s
+        try:
+            message = parse_payload(topic, payload)
+        except CodecError as exc:
+            self._reject(serial, str(exc))
+            return
+        if isinstance(message, State | Connection):
+            if message.serial_number != serial:
+                self._reject(serial, f"message is for {message.serial_number!r}")
+                return
+            if isinstance(message, State):
+                self.registry.apply_state(serial, message, now)
+            else:
+                self.registry.apply_connection(serial, message, now)
+
+    def _reject(self, serial: str, why: str) -> None:
+        self.rejected_messages += 1
+        with log_context(robot=serial):
+            log.warning("message rejected: %s", why)
+
+    # -- the tick -----------------------------------------------------------------------------
+
+    def tick(self, now_s: float) -> list[Outbound]:
+        """Advance the manager to ``now_s`` and return the messages to send."""
+        self.now_s = now_s
+        self.ticks += 1
+        self._out = []
+        for serial in self.registry.sweep(now_s):
+            with log_context(robot=serial):
+                log.warning("robot went silent")
+        self._sync_robots()
+        self._allocate()
+        self._plan_traffic()
+        self._publish_robot_status()
+        out, self._out = self._out, []
+        return out
+
+    # -- robot progress -----------------------------------------------------------------------
+
+    def _sync_robots(self) -> None:
+        for record in self.registry.online():
+            if record.state is None or record.node is None:
+                continue
+            if not self._ensure_tracked(record):
+                continue
+            dispatch = self._dispatch.get(record.serial)
+            if dispatch is not None:
+                self._progress(record, dispatch)
+
+    def _ensure_tracked(self, record: RobotRecord) -> bool:
+        serial, node = record.serial, record.node
+        assert node is not None
+        if self.traffic.has_robot(serial):
+            if serial in self._dispatch or self.traffic.position(serial) == node:
+                return True
+            self.traffic.remove_robot(serial)
+        try:
+            self.traffic.add_robot(serial, node)
+        except TrafficError as exc:
+            with log_context(robot=serial):
+                log.error("robot cannot be tracked: %s", exc)
+            return False
+        return True
+
+    def _progress(self, record: RobotRecord, dispatch: Dispatch) -> None:
+        state = record.state
+        assert state is not None
+        serial = record.serial
+        task = self._tasks[dispatch.task_id]
+        if state.order_id != dispatch.order_id:
+            return
+        if not dispatch.accepted:
+            dispatch.accepted = True
+            if task.state is TaskState.ASSIGNED:
+                self._transition(task, TaskState.IN_PROGRESS, robot=serial)
+        index = state.last_node_sequence_id // 2
+        with log_context(robot=serial, task=task.id):
+            if not self._follow(serial, dispatch, index, state.last_node_id):
+                return
+            self._advance_stops(dispatch, task, state, index)
+            if dispatch.done == len(dispatch.stop_nodes):
+                self._finish(serial, dispatch, task)
+
+    def _follow(self, serial: str, dispatch: Dispatch, index: int, node: str) -> bool:
+        if index >= len(dispatch.nodes) or dispatch.nodes[index] != node:
+            log.error("robot reports %s at index %d, which is not on its route", node, index)
+            return False
+        relative = index - dispatch.anchor
+        if relative < self.traffic.route_index(serial):
+            return True
+        try:
+            self.traffic.advance_to(serial, relative)
+        except TrafficError as exc:
+            log.error("robot position rejected: %s", exc)
+            return False
+        return True
+
+    def _advance_stops(self, dispatch: Dispatch, task: Task, state: State, index: int) -> None:
+        statuses = {item.action_id: item.action_status for item in state.action_states}
+        while dispatch.done < len(dispatch.stop_nodes):
+            position = dispatch.stop_pos[dispatch.done]
+            if position is None or index < position:
+                break
+            actions = dispatch.stop_actions[dispatch.done]
+            if any(statuses.get(a.action_id) is not ActionStatus.FINISHED for a in actions):
+                break
+            dispatch.done += 1
+        task.stop_index = dispatch.done
+
+    def _finish(self, serial: str, dispatch: Dispatch, task: Task) -> None:
+        self._transition(task, TaskState.DONE)
+        del self._dispatch[serial]
+        self.traffic.clear_route(serial)
+
+    # -- allocation ---------------------------------------------------------------------------
+
+    def _idle_robots(self) -> list[RobotRecord]:
+        found = []
+        for record in self.registry.online():
+            if record.state is None or record.serial in self._dispatch:
+                continue
+            if not self.traffic.has_robot(record.serial) or not record.order_complete:
+                continue
+            found.append(record)
+        return found
+
+    def _allocate(self) -> None:
+        queued = self.tasks(TaskState.QUEUED)
+        if not queued:
+            return
+        robots = self._idle_robots()
+        if not robots:
+            return
+        window = self.settings.fleet.allocation_window
+        candidates = sorted(queued, key=lambda t: (-t.priority, t.created_at_s, t.id))[:window]
+        views = [record.view() for record in robots]
+        assignment = self.strategy.assign(views, candidates, self.ctx)
+        for task_id, serial in sorted(assignment.items()):
+            self._dispatch_task(self._tasks[task_id], serial)
+
+    def _dispatch_task(self, task: Task, serial: str) -> None:
+        record = self.registry.require(serial)
+        assert record.node is not None
+        stops = tuple(self.wh.resolve(stop.location) for stop in task.stops)
+        others = {n for n, holder in self.traffic.locks.snapshot().items() if holder != serial}
+        itinerary = route_through(self.wh, record.node, stops, occupied=others)
+        with log_context(robot=serial, task=task.id):
+            if itinerary is None:
+                log.error("no route for task")
+                self._transition(task, TaskState.FAILED, reason="no route")
+                return
+            order_id = self._next_order_id()
+            dispatch = Dispatch(
+                task_id=task.id,
+                order_id=order_id,
+                nodes=list(itinerary.nodes),
+                stop_nodes=stops,
+                stop_actions=per_stop_actions(order_id, task.stops),
+                stop_pos=list(itinerary.stop_indices),
+            )
+            self._dispatch[serial] = dispatch
+            self.traffic.set_route(
+                serial, dispatch.nodes, priority=task.priority, waypoints=dispatch.stop_nodes
+            )
+            self._transition(task, TaskState.ASSIGNED, robot=serial)
+            log.info("task assigned")
+
+    def _next_order_id(self) -> str:
+        self._order_seq += 1
+        return f"ord-{self._order_seq:06d}"
+
+    # -- traffic and orders -------------------------------------------------------------------
+
+    def _plan_traffic(self) -> None:
+        before = {serial: self.traffic.route_index(serial) for serial in self._dispatch}
+        result = self.traffic.step(self.now_s)
+        for event in result.events:
+            self.bus.publish(event)
+        rerouted = set(result.rerouted)
+        for serial in sorted(self._dispatch):
+            dispatch = self._dispatch[serial]
+            if serial in rerouted:
+                self._adopt_route(serial, dispatch, before[serial])
+            self._emit_order(serial, dispatch)
+
+    def _adopt_route(self, serial: str, dispatch: Dispatch, position: int) -> None:
+        """Traffic control replaced the route (a detour began or ended): follow it."""
+        current = dispatch.anchor + position
+        dispatch.nodes = dispatch.nodes[: current + 1] + list(self.traffic.route(serial)[1:])
+        dispatch.anchor = current
+        index = current
+        for k in range(dispatch.done, len(dispatch.stop_nodes)):
+            try:
+                index = dispatch.nodes.index(dispatch.stop_nodes[k], index)
+            except ValueError:
+                for rest in range(k, len(dispatch.stop_nodes)):
+                    dispatch.stop_pos[rest] = None
+                break
+            dispatch.stop_pos[k] = index
+        dispatch.route_changed = True
+
+    def _emit_order(self, serial: str, dispatch: Dispatch) -> None:
+        end = dispatch.anchor + self.traffic.held_end(serial)
+        actions = actions_by_index(dispatch.stop_pos, dispatch.stop_actions)
+        if dispatch.sent is None:
+            order = self.builder.new_order(
+                serial, dispatch.order_id, dispatch.nodes, end, actions, self.now_s
+            )
+        elif end > dispatch.sent_end or dispatch.route_changed:
+            if end < dispatch.sent_end:
+                with log_context(robot=serial):
+                    log.error("released base shrank from %d to %d", dispatch.sent_end, end)
+                return
+            order = self.builder.update(dispatch.sent, dispatch.nodes, end, actions, self.now_s)
+        else:
+            return
+        dispatch.sent = order
+        dispatch.sent_end = end
+        dispatch.route_changed = False
+        self._out.append(Outbound(serial, Topic.ORDER, order.to_wire()))
+
+    # -- status -------------------------------------------------------------------------------
+
+    def robot_status(self, serial: str) -> str:
+        record = self.registry.require(serial)
+        if not record.online:
+            return "offline"
+        if record.fatal_error:
+            return "error"
+        if serial in self._dispatch:
+            return "working"
+        return "idle"
+
+    def _publish_robot_status(self) -> None:
+        for serial in self.registry.serials():
+            status = self.robot_status(serial)
+            previous = self._status.get(serial)
+            if status != previous:
+                self._status[serial] = status
+                self.bus.publish(
+                    RobotStateChanged(
+                        at_s=self.now_s, serial=serial, old=previous or "unknown", new=status
+                    )
+                )

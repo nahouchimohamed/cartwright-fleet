@@ -1,15 +1,30 @@
 """Fleet core: robot registry, order building and the dispatch loop."""
 
-from cartwright.fleet.orders import OrderBuilder, OrderBuildError, node_action, stop_actions
+from cartwright.fleet.manager import DuplicateTask, FleetManager, TaskRejected
+from cartwright.fleet.orders import (
+    OrderBuilder,
+    OrderBuildError,
+    actions_by_index,
+    node_action,
+    per_stop_actions,
+    stop_actions,
+)
+from cartwright.fleet.outbound import Outbound
 from cartwright.fleet.registry import RobotRecord, RobotRegistry, StateUpdate, UnknownRobot
 
 __all__ = [
+    "DuplicateTask",
+    "FleetManager",
     "OrderBuildError",
     "OrderBuilder",
+    "Outbound",
     "RobotRecord",
     "RobotRegistry",
     "StateUpdate",
+    "TaskRejected",
     "UnknownRobot",
+    "actions_by_index",
     "node_action",
+    "per_stop_actions",
     "stop_actions",
 ]
