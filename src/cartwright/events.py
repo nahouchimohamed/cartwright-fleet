@@ -35,6 +35,24 @@ class RobotStateChanged(Event):
 
 
 @dataclass(frozen=True, slots=True)
+class PickRequested(Event):
+    """A robot reached a pick stop and waits for the picker to confirm."""
+
+    task_id: str
+    robot: str
+    location: str
+    sku: str
+    qty: int
+
+
+@dataclass(frozen=True, slots=True)
+class PickConfirmed(Event):
+    task_id: str
+    robot: str
+    location: str
+
+
+@dataclass(frozen=True, slots=True)
 class DeadlockDetected(Event):
     robots: tuple[str, ...]
 

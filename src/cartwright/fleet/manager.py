@@ -13,11 +13,17 @@ grew gets an order or an order update.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from cartwright.allocation import AllocationContext, Capabilities, get_strategy
 from cartwright.config import Settings
-from cartwright.events import EventBus, RobotStateChanged, TaskStateChanged
+from cartwright.events import (
+    EventBus,
+    PickConfirmed,
+    PickRequested,
+    RobotStateChanged,
+    TaskStateChanged,
+)
 from cartwright.fleet.orders import (
     DEFAULT_MANUFACTURER,
     OrderBuilder,
@@ -29,11 +35,24 @@ from cartwright.fleet.registry import RobotRecord, RobotRegistry
 from cartwright.logging import get_logger, log_context
 from cartwright.map import MapError, Warehouse
 from cartwright.protocol.codec import CodecError, parse_payload
-from cartwright.protocol.enums import ActionStatus, Topic
-from cartwright.protocol.headers import HeaderCounter
-from cartwright.protocol.messages import Action, Connection, Order, State
+from cartwright.protocol.enums import (
+    ActionStatus,
+    BlockingType,
+    InstantActionType,
+    NodeActionType,
+    Topic,
+)
+from cartwright.protocol.headers import HeaderCounter, format_timestamp
+from cartwright.protocol.messages import (
+    Action,
+    ActionParameter,
+    Connection,
+    InstantActions,
+    Order,
+    State,
+)
 from cartwright.routing import route_through
-from cartwright.tasks import Task, TaskState
+from cartwright.tasks import Stop, Task, TaskState
 from cartwright.traffic import TrafficController, TrafficError
 
 log = get_logger("fleet")
@@ -41,6 +60,14 @@ log = get_logger("fleet")
 
 class TaskRejected(ValueError):
     """The task cannot be accepted as submitted."""
+
+
+class UnknownTask(KeyError):
+    pass
+
+
+class NotAwaitingConfirmation(ValueError):
+    """The task is not standing at a pick stop that needs confirming."""
 
 
 class DuplicateTask(TaskRejected):
@@ -73,6 +100,12 @@ class Dispatch:
     sent_end: int = -1
     accepted: bool = False
     route_changed: bool = False
+    announced: set[str] = field(default_factory=set)
+    """Pick actions the picker was already asked to confirm."""
+    confirmed: set[str] = field(default_factory=set)
+    """Pick actions with a ``confirmPick`` on its way to the robot."""
+    confirms: dict[str, str] = field(default_factory=dict)
+    """Instant action id to the pick action it confirms, until the robot reports the outcome."""
 
 
 class FleetManager:
@@ -109,6 +142,7 @@ class FleetManager:
         self._status: dict[str, str] = {}
         self._task_seq = 0
         self._order_seq = 0
+        self._instant_seq = 0
         self._out: list[Outbound] = []
 
     # -- tasks --------------------------------------------------------------------------------
@@ -183,6 +217,85 @@ class FleetManager:
             )
         )
 
+    # -- pick assist --------------------------------------------------------------------------
+
+    def awaiting_confirmation(self, task_id: str) -> Stop | None:
+        """The pick stop the robot of ``task_id`` is waiting at, or ``None``."""
+        task = self._tasks.get(task_id)
+        if task is None:
+            raise UnknownTask(task_id)
+        waiting = self._waiting_pick(task)
+        return waiting[2] if waiting else None
+
+    def confirm(self, task_id: str) -> bool:
+        """The picker has put the items on the robot: let it drive on.
+
+        Returns ``False`` when a confirmation for this pick is already on its way. Raises
+        :class:`NotAwaitingConfirmation` when the robot is not at a pick stop yet.
+        """
+        task = self._tasks.get(task_id)
+        if task is None:
+            raise UnknownTask(task_id)
+        waiting = self._waiting_pick(task)
+        if waiting is None or task.robot is None:
+            raise NotAwaitingConfirmation(f"task {task_id} is not waiting for a pick")
+        dispatch, action, _ = waiting
+        if action.action_id in dispatch.confirmed:
+            return False
+        dispatch.confirmed.add(action.action_id)
+        instant_id = self._send_instant(
+            task.robot, InstantActionType.CONFIRM_PICK, actionId=action.action_id
+        )
+        dispatch.confirms[instant_id] = action.action_id
+        return True
+
+    def _waiting_pick(self, task: Task) -> tuple[Dispatch, Action, Stop] | None:
+        if task.state is not TaskState.IN_PROGRESS or task.robot is None:
+            return None
+        dispatch = self._dispatch.get(task.robot)
+        record = self.registry.get(task.robot)
+        if dispatch is None or dispatch.task_id != task.id or record is None:
+            return None
+        state = record.state
+        if state is None or state.order_id != dispatch.order_id:
+            return None
+        k = dispatch.done
+        position = dispatch.stop_pos[k] if k < len(dispatch.stop_pos) else None
+        if position is None or state.last_node_sequence_id // 2 < position:
+            return None
+        statuses = {item.action_id: item.action_status for item in state.action_states}
+        for action in dispatch.stop_actions[k]:
+            status = statuses.get(action.action_id)
+            if status is ActionStatus.FINISHED:
+                continue
+            if action.action_type == NodeActionType.PICK and status is ActionStatus.RUNNING:
+                return dispatch, action, task.stops[k]
+            return None
+        return None
+
+    def _send_instant(self, serial: str, action_type: InstantActionType, **params: str) -> str:
+        """Queue an instant action; it leaves with the next tick. Returns its action id."""
+        self._instant_seq += 1
+        action_id = f"i-{self._instant_seq:06d}"
+        message = InstantActions(
+            header_id=self.headers.next(serial, Topic.INSTANT_ACTIONS),
+            timestamp=format_timestamp(self.now_s),
+            manufacturer=self.builder.manufacturer,
+            serial_number=serial,
+            actions=[
+                Action(
+                    action_type=action_type.value,
+                    action_id=action_id,
+                    blocking_type=BlockingType.NONE,
+                    action_parameters=[
+                        ActionParameter(key=key, value=value) for key, value in params.items()
+                    ],
+                )
+            ],
+        )
+        self._out.append(Outbound(serial, Topic.INSTANT_ACTIONS, message.to_wire()))
+        return action_id
+
     # -- robots -------------------------------------------------------------------------------
 
     def register_robot(self, serial: str, capabilities: Capabilities | None = None) -> RobotRecord:
@@ -219,7 +332,6 @@ class FleetManager:
         """Advance the manager to ``now_s`` and return the messages to send."""
         self.now_s = now_s
         self.ticks += 1
-        self._out = []
         for serial in self.registry.sweep(now_s):
             with log_context(robot=serial):
                 log.warning("robot went silent")
@@ -272,9 +384,12 @@ class FleetManager:
         with log_context(robot=serial, task=task.id):
             if not self._follow(serial, dispatch, index, state.last_node_id):
                 return
+            self._review_confirmations(dispatch, state)
             self._advance_stops(dispatch, task, state, index)
             if dispatch.done == len(dispatch.stop_nodes):
                 self._finish(serial, dispatch, task)
+                return
+            self._ask_for_pick(serial, dispatch, task)
 
     def _follow(self, serial: str, dispatch: Dispatch, index: int, node: str) -> bool:
         if index >= len(dispatch.nodes) or dispatch.nodes[index] != node:
@@ -299,8 +414,49 @@ class FleetManager:
             actions = dispatch.stop_actions[dispatch.done]
             if any(statuses.get(a.action_id) is not ActionStatus.FINISHED for a in actions):
                 break
+            stop = task.stops[dispatch.done]
+            if any(a.action_type == NodeActionType.PICK for a in actions):
+                self.bus.publish(
+                    PickConfirmed(
+                        at_s=self.now_s,
+                        task_id=task.id,
+                        robot=task.robot or "",
+                        location=stop.location,
+                    )
+                )
             dispatch.done += 1
         task.stop_index = dispatch.done
+
+    def _review_confirmations(self, dispatch: Dispatch, state: State) -> None:
+        """Forget confirmations the robot has answered; a refused one can be sent again."""
+        statuses = {item.action_id: item.action_status for item in state.action_states}
+        for instant_id, pick_id in list(dispatch.confirms.items()):
+            status = statuses.get(instant_id)
+            if status is ActionStatus.FINISHED:
+                del dispatch.confirms[instant_id]
+            elif status is ActionStatus.FAILED:
+                log.warning("robot refused to confirm pick %s", pick_id)
+                dispatch.confirmed.discard(pick_id)
+                del dispatch.confirms[instant_id]
+
+    def _ask_for_pick(self, serial: str, dispatch: Dispatch, task: Task) -> None:
+        waiting = self._waiting_pick(task)
+        if waiting is None:
+            return
+        _, action, stop = waiting
+        if action.action_id in dispatch.announced:
+            return
+        dispatch.announced.add(action.action_id)
+        self.bus.publish(
+            PickRequested(
+                at_s=self.now_s,
+                task_id=task.id,
+                robot=serial,
+                location=stop.location,
+                sku=stop.sku or "",
+                qty=stop.qty or 0,
+            )
+        )
 
     def _finish(self, serial: str, dispatch: Dispatch, task: Task) -> None:
         self._transition(task, TaskState.DONE)
