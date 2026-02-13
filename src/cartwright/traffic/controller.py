@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 from cartwright.events import DeadlockDetected, DeadlockResolved, DeadlockUnresolved, Event
 from cartwright.map import Warehouse
-from cartwright.routing import astar
+from cartwright.routing import route_through
 from cartwright.traffic.deadlock import find_cycles
 from cartwright.traffic.locks import LockTable
 from cartwright.traffic.sidestep import find_side_step
@@ -28,11 +28,12 @@ class TrafficError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class Detour:
-    """A temporary side-step. ``goal`` is restored once ``partner`` has passed."""
+    """A temporary side-step. The stops in ``via`` are resumed once ``partner`` has passed."""
 
     goal: str
     partner: str
     bay: str
+    via: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -45,6 +46,8 @@ class Track:
     wait_ticks: int = 0
     blocked_by: str | None = None
     detour: Detour | None = None
+    waypoints: tuple[str, ...] = ()
+    """Nodes the route must visit in order; the last node of the route when empty."""
 
     @property
     def node(self) -> str:
@@ -109,12 +112,20 @@ class TrafficController:
         self.locks.release_all(serial)
         del self._tracks[serial]
 
-    def set_route(self, serial: str, route: Sequence[str], *, priority: int | None = None) -> None:
+    def set_route(
+        self,
+        serial: str,
+        route: Sequence[str],
+        *,
+        priority: int | None = None,
+        waypoints: Sequence[str] | None = None,
+    ) -> None:
         """Replace the robot's route. It must start at the robot's current node.
 
         Locks that still lie on the new route are kept; the others are released. Only call this
         while the robot is not driving beyond the nodes the new route keeps. Any detour in
-        progress is dropped.
+        progress is dropped. ``waypoints`` are the stops the route visits in order; a detour
+        resumes through the ones not reached yet. They default to the end of the route.
         """
         track = self._track(serial)
         new = list(route)
@@ -125,6 +136,7 @@ class TrafficController:
                 raise TrafficError(f"no edge from {a} to {b}")
         self._install_route(track, new)
         track.detour = None
+        track.waypoints = tuple(waypoints) if waypoints is not None else ()
         if priority is not None:
             track.priority = priority
 
@@ -158,8 +170,21 @@ class TrafficController:
             index = track.route.index(node, track.pos)
         except ValueError:
             raise TrafficError(f"{serial} reported {node}, which is not on its route") from None
+        self.advance_to(serial, index)
+
+    def advance_to(self, serial: str, index: int) -> None:
+        """Like :meth:`advance`, for a robot that reports its position as a route index.
+
+        Routes may visit a node twice, so the index is the unambiguous way to say where the robot
+        is. Moving backwards is not possible.
+        """
+        track = self._track(serial)
+        if index == track.pos:
+            return
+        if not track.pos < index < len(track.route):
+            raise TrafficError(f"{serial} cannot move to route index {index} from {track.pos}")
         if index > track.held_end:
-            raise TrafficError(f"{serial} reported {node}, beyond its released nodes")
+            raise TrafficError(f"{serial} reported {track.route[index]}, beyond its released nodes")
         ahead = set(track.route[index : track.held_end + 1])
         for passed in dict.fromkeys(track.route[track.pos : index]):
             if passed not in ahead:
@@ -272,10 +297,24 @@ class TrafficController:
         )
 
     def _begin_detour(self, track: Track, path: list[str], partner: str) -> None:
-        goal = track.detour.goal if track.detour else track.route[-1]
+        via = track.detour.via if track.detour else self._pending_waypoints(track)
         self._install_route(track, path)
-        track.detour = Detour(goal=goal, partner=partner, bay=path[-1])
+        track.detour = Detour(goal=via[-1], partner=partner, bay=path[-1], via=via)
         self._extend(track)
+
+    @staticmethod
+    def _pending_waypoints(track: Track) -> tuple[str, ...]:
+        """Stops the robot still has to reach: those after its position on the route."""
+        pending: list[str] = []
+        index = 0
+        for waypoint in track.waypoints:
+            try:
+                index = track.route.index(waypoint, index)
+            except ValueError:
+                break
+            if index > track.pos:
+                pending.append(waypoint)
+        return tuple(pending) or (track.route[-1],)
 
     def _resume_detours(self, rerouted: set[str]) -> None:
         for serial in sorted(self._tracks):
@@ -286,13 +325,17 @@ class TrafficController:
             partner = self._tracks.get(detour.partner)
             ahead = set(partner.route[partner.pos + 1 :]) if partner else set()
             held = {n for n, holder in self.locks.snapshot().items() if holder != serial}
-            route = astar(self.wh, track.node, detour.goal, occupied=held | ahead)
-            if route is None:
+            itinerary = route_through(
+                self.wh, track.node, detour.via or (detour.goal,), occupied=held | ahead
+            )
+            if itinerary is None:
                 track.detour = None
                 continue
+            route = list(itinerary.nodes)
             if ahead.intersection(route[1:]):
                 continue
             self._install_route(track, route)
+            track.waypoints = detour.via
             track.detour = None
             rerouted.add(serial)
 
@@ -309,6 +352,18 @@ class TrafficController:
 
     def released(self, serial: str) -> tuple[str, ...]:
         return self._track(serial).released
+
+    def route(self, serial: str) -> tuple[str, ...]:
+        """The whole route, including nodes the robot has already passed."""
+        return tuple(self._track(serial).route)
+
+    def route_index(self, serial: str) -> int:
+        """Where the robot stands on :meth:`route`."""
+        return self._track(serial).pos
+
+    def held_end(self, serial: str) -> int:
+        """Index on :meth:`route` of the last node the robot may drive to."""
+        return self._track(serial).held_end
 
     def remaining(self, serial: str) -> tuple[str, ...]:
         return self._track(serial).remaining
