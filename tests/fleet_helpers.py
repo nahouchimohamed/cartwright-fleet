@@ -12,7 +12,7 @@ from cartwright.map import Warehouse
 from cartwright.protocol.enums import Topic
 from cartwright.protocol.messages import Order
 from cartwright.protocol.validate import validate_order
-from cartwright.sim import SimFleet
+from cartwright.sim import FaultPlan, SimFleet
 
 
 def settings(**sections: dict[str, Any]) -> Settings:
@@ -25,13 +25,14 @@ def make_fleet(
     *,
     config: Settings | None = None,
     robot_options: dict[str, dict[str, Any]] | None = None,
+    faults: FaultPlan | None = None,
 ) -> tuple[SimFleet, list[Event]]:
     """A fleet with robots at the given nodes and a list that collects every published event."""
     bus = EventBus()
     events: list[Event] = []
     bus.subscribe(Event, events.append)
     manager = FleetManager(wh, config, bus=bus)
-    fleet = SimFleet(manager)
+    fleet = SimFleet(manager, faults=faults)
     for serial, node in robots.items():
         fleet.add_robot(serial, node, **(robot_options or {}).get(serial, {}))
     return fleet, events

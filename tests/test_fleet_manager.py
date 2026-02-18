@@ -10,6 +10,7 @@ from cartwright.events import (
 from cartwright.fleet import DuplicateTask, FleetManager, TaskRejected
 from cartwright.map import Warehouse
 from cartwright.protocol.enums import Topic
+from cartwright.sim import Fault, FaultKind, FaultPlan
 from cartwright.tasks import Requirements, Task, TaskState
 from fleet_helpers import (
     OrderAudit,
@@ -303,3 +304,47 @@ class TestTraffic:
             return sent
 
         assert run_once() == run_once()
+
+
+class TestFaults:
+    def test_a_silent_robot_is_marked_offline_and_comes_back(self, corridor_wh):
+        plan = FaultPlan([Fault(3, "amr-1", FaultKind.OFFLINE, 14)])
+        fleet, events = make_fleet(corridor_wh, {"amr-1": "x0y0"}, faults=plan)
+        fleet.run(30)
+        changes = [(e.old, e.new) for e in events_of(events, RobotStateChanged)]
+        assert changes == [("unknown", "idle"), ("idle", "offline"), ("offline", "idle")]
+        assert fleet.manager.registry.require("amr-1").online
+
+    def test_a_stalled_robot_still_finishes_its_task(self, corridor_wh):
+        plan = FaultPlan([Fault(4, "amr-1", FaultKind.STALL, 6)])
+        fleet, _ = make_fleet(corridor_wh, {"amr-1": "x0y0"}, faults=plan)
+        audit = OrderAudit()
+        task = fleet.manager.submit(haul())
+        ticks = run_audited(fleet, audit, until=done(fleet, task), max_ticks=60)
+        assert audit.problems == []
+        assert 14 <= ticks <= 20
+
+    def test_random_stalls_and_dropouts_do_not_stop_the_work(self, demo_wh):
+        serials = ["amr-1", "amr-2", "amr-3"]
+        plan = FaultPlan.seeded(serials, seed=11, ticks=300, rate=0.03, max_duration=6)
+        assert len(plan) > 10
+        fleet, _ = make_fleet(
+            demo_wh, {"amr-1": "x0y0", "amr-2": "x4y0", "amr-3": "x8y0"}, faults=plan
+        )
+        tasks = [
+            fleet.manager.submit(haul("x8y4", "x12y4")),
+            fleet.manager.submit(haul("x4y8", "x0y8", priority=8)),
+            fleet.manager.submit(haul("x16y0", "x12y8")),
+            fleet.manager.submit(haul("x0y12", "x20y12")),
+        ]
+        audit = OrderAudit()
+        frames = []
+        run_audited(
+            fleet,
+            audit,
+            until=done(fleet, *tasks),
+            max_ticks=400,
+            observe=lambda f: frames.append(nodes_of(f)),
+        )
+        assert audit.problems == []
+        assert all(len(set(frame.values())) == len(frame) for frame in frames)

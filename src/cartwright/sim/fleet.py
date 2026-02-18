@@ -7,6 +7,7 @@ from typing import Any
 
 from cartwright.allocation import Capabilities
 from cartwright.fleet import FleetManager, Outbound
+from cartwright.sim.faults import FaultPlan
 from cartwright.sim.hub import InProcessHub
 from cartwright.sim.robot import SimRobot
 
@@ -20,10 +21,16 @@ class SimFleet:
     """
 
     def __init__(
-        self, manager: FleetManager, hub: InProcessHub | None = None, *, tick_s: float | None = None
+        self,
+        manager: FleetManager,
+        hub: InProcessHub | None = None,
+        *,
+        tick_s: float | None = None,
+        faults: FaultPlan | None = None,
     ) -> None:
         self.manager = manager
         self.hub = hub or InProcessHub()
+        self.faults = faults or FaultPlan()
         self.tick_s = tick_s if tick_s is not None else manager.settings.fleet.tick_s
         self.ticks = 0
         self.now_s = 0.0
@@ -44,6 +51,8 @@ class SimFleet:
     def step(self) -> list[Outbound]:
         self.ticks += 1
         self.now_s = self.ticks * self.tick_s
+        for fault in self.faults.due(self.ticks):
+            self.hub.robot(fault.serial).inject(fault)
         sent = self.manager.tick(self.now_s)
         self.hub.deliver(sent, self.now_s)
         for uplink in self.hub.step(self.now_s):

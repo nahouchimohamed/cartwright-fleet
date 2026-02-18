@@ -3,7 +3,8 @@
 The robot is driven in lock-step: the hub delivers messages with :meth:`SimRobot.receive` and
 calls :meth:`SimRobot.step` once per tick. A step finishes or starts node actions, drives one
 node if the next node and edge are released, and returns the messages the robot publishes.
-Nothing here reads a clock or draws a random number.
+Nothing here reads a clock or draws a random number. Faults arrive through :meth:`inject`, so
+a run with random faults is as reproducible as the plan it was given.
 """
 
 from __future__ import annotations
@@ -44,9 +45,12 @@ from cartwright.protocol.messages import (
     State,
 )
 from cartwright.protocol.validate import validate_order
+from cartwright.sim.faults import Fault, FaultKind
 
 WARNING_TICKS = 3
 INSTANT_HISTORY = 16
+DRAIN_PER_NODE = 0.002
+CHARGE_PER_TICK = 0.01
 OPEN = (ActionStatus.WAITING, ActionStatus.INITIALIZING, ActionStatus.RUNNING)
 
 
@@ -75,18 +79,26 @@ class SimRobot:
         manufacturer: str = "cartwright-sim",
         battery: float = 1.0,
         action_ticks: int = 1,
+        drain_per_node: float = DRAIN_PER_NODE,
+        charge_per_tick: float = CHARGE_PER_TICK,
         mode: OperatingMode = OperatingMode.AUTOMATIC,
     ) -> None:
         if not wh.has_node(node):
             raise ValueError(f"unknown start node {node!r}")
         if action_ticks < 1:
             raise ValueError("action_ticks must be at least 1")
+        if not 0.0 <= battery <= 1.0:
+            raise ValueError("battery is a fraction between 0 and 1")
+        if drain_per_node < 0 or charge_per_tick < 0:
+            raise ValueError("drain and charge rates cannot be negative")
         self.serial = serial
         self.wh = wh
         self.manufacturer = manufacturer
         self.node = node
         self.battery = battery
         self.action_ticks = action_ticks
+        self.drain_per_node = drain_per_node
+        self.charge_per_tick = charge_per_tick
         self.mode = mode
         self.sequence_id = 0
         self.order_id = ""
@@ -107,10 +119,16 @@ class SimRobot:
         self._errors: list[_TimedError] = []
         self._announced = False
         self._pending: list[Uplink] = []
+        self._stalled_until = 0
+        self._offline_until = 0
+        self._was_offline = False
+        self._chargers = frozenset(s.node for s in wh.stations_of("charger"))
 
     # -- inbound ------------------------------------------------------------------------------
 
     def receive(self, topic: Topic | str, payload: dict[str, Any], now_s: float) -> None:
+        if self._link_down(self.ticks + 1):
+            return
         try:
             message = parse_payload(topic, payload)
         except CodecError as exc:
@@ -225,6 +243,10 @@ class SimRobot:
             self._pending.append(self._state_uplink(now_s))
         elif kind == InstantActionType.CONFIRM_PICK:
             return self._confirm_pick(action)
+        elif kind == InstantActionType.START_CHARGING:
+            return self._start_charging()
+        elif kind == InstantActionType.STOP_CHARGING:
+            self.charging = False
         else:
             return False, f"unsupported action {kind!r}"
         return True, None
@@ -238,6 +260,14 @@ class SimRobot:
         if state.action_status is not ActionStatus.RUNNING:
             return False, f"pick {target!r} is {state.action_status.value}, not waiting"
         state.action_status = ActionStatus.FINISHED
+        return True, None
+
+    def _start_charging(self) -> tuple[bool, str | None]:
+        if self.node not in self._chargers:
+            return False, f"{self.node} is not a charger"
+        if self.is_busy or self.driving:
+            return False, "still busy with an order"
+        self.charging = True
         return True, None
 
     def _cancel_order(self) -> None:
@@ -255,7 +285,14 @@ class SimRobot:
         """Advance one tick and return what the robot publishes."""
         self.ticks += 1
         out: list[Uplink] = []
-        if not self._announced:
+        offline = self._link_down(self.ticks)
+        if offline:
+            self._was_offline = True
+            self._pending = []
+        elif self._was_offline:
+            self._was_offline = False
+            self._announced = False
+        if not offline and not self._announced:
             self._announced = True
             out.append(self._connection_uplink(now_s, ConnectionState.ONLINE))
         out.extend(self._pending)
@@ -263,6 +300,7 @@ class SimRobot:
         self._errors = [
             e for e in self._errors if e.until_tick is None or e.until_tick >= self.ticks
         ]
+        self._charge()
         self._progress_actions()
         moved = False
         if not self.paused and self._blocking_action() is None:
@@ -270,15 +308,28 @@ class SimRobot:
             if moved:
                 self._progress_actions()
         self.driving = moved
-        out.append(self._state_uplink(now_s))
+        if not offline:
+            out.append(self._state_uplink(now_s))
         return out
+
+    def _charge(self) -> None:
+        if not self.charging:
+            return
+        self.battery = min(1.0, self.battery + self.charge_per_tick)
+        if self.battery >= 1.0:
+            self.charging = False
 
     def _try_move(self) -> bool:
         if self.mode is not OperatingMode.AUTOMATIC or not self._nodes or not self._edges:
             return False
+        if self.charging or self.battery <= 0.0 or self.ticks <= self._stalled_until:
+            return False
+        if any(e.entry.error_level is ErrorLevel.FATAL for e in self._errors):
+            return False
         node, edge = self._nodes[0], self._edges[0]
         if not (node.released and edge.released):
             return False
+        self.battery = max(0.0, self.battery - self.drain_per_node)
         self.node = node.node_id
         self.sequence_id = node.sequence_id
         self._nodes.pop(0)
@@ -304,6 +355,28 @@ class SimRobot:
             if self.ticks - self._started[action_id] < self.action_ticks:
                 return
             state.action_status = ActionStatus.FINISHED
+
+    @property
+    def offline(self) -> bool:
+        """True while an injected fault has cut the link."""
+        return self._link_down(self.ticks)
+
+    def _link_down(self, tick: int) -> bool:
+        return tick <= self._offline_until
+
+    def inject(self, fault: Fault) -> None:
+        """Apply ``fault`` from the next step on; ``fault.tick`` is the caller's business."""
+        duration = fault.duration
+        until = None if duration is None else self.ticks + duration
+        if fault.kind is FaultKind.STALL:
+            self._stalled_until = max(self._stalled_until, until or 0)
+            self._add_error(
+                "obstacleDetected", "something blocks the way", ErrorLevel.WARNING, until
+            )
+        elif fault.kind is FaultKind.FATAL:
+            self._add_error("hardwareFault", "injected fatal fault", ErrorLevel.FATAL, until)
+        else:
+            self._offline_until = max(self._offline_until, until or 0)
 
     @property
     def is_busy(self) -> bool:
@@ -352,7 +425,7 @@ class SimRobot:
                 battery_charge=min(max(self.battery * 100.0, 0.0), 100.0),
                 charging=self.charging,
             ),
-            errors=[item.entry for item in self._errors],
+            errors=[item.entry for item in self._errors] + self._battery_errors(),
             safety_state=SafetyState(e_stop=EStop.NONE, field_violation=False),
             agv_position=AgvPosition(
                 position_initialized=True, x=x, y=y, theta=0.0, map_id=self.wh.name
@@ -367,15 +440,39 @@ class SimRobot:
     def _warn(
         self, error_type: str, description: str, references: Iterable[tuple[str, str]] = ()
     ) -> None:
+        self._add_error(
+            error_type, description, ErrorLevel.WARNING, self.ticks + WARNING_TICKS, references
+        )
+
+    def _add_error(
+        self,
+        error_type: str,
+        description: str,
+        level: ErrorLevel,
+        until_tick: int | None,
+        references: Iterable[tuple[str, str]] = (),
+    ) -> None:
         entry = ErrorEntry(
             error_type=error_type,
             error_description=description,
-            error_level=ErrorLevel.WARNING,
+            error_level=level,
             error_references=[
                 ErrorReference(reference_key=k, reference_value=v) for k, v in references
             ],
         )
-        self._errors.append(_TimedError(entry, self.ticks + WARNING_TICKS))
+        self._errors.append(_TimedError(entry, until_tick))
+
+    def _battery_errors(self) -> list[ErrorEntry]:
+        if self.battery > 0.0:
+            return []
+        return [
+            ErrorEntry(
+                error_type="batteryEmpty",
+                error_description="the battery is empty",
+                error_level=ErrorLevel.FATAL,
+                error_references=[],
+            )
+        ]
 
 
 def _fingerprint(order: Order) -> str:
