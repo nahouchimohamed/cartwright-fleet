@@ -138,6 +138,16 @@ class TestCharging:
         steps = run(robot, 2, start_s=5.0)
         assert steps[-1].last_node_id == "x2y0"
 
+    def test_charging_can_start_on_the_tick_the_robot_arrives(self, depot, builder):
+        robot = SimRobot("amr-1", depot, "x3y0", battery=0.5)
+        send_order(robot, builder.new_order("amr-1", "ord-1", ROUTE[3::-1], 3, {}, 0.0))
+        arrival = run(robot, 3)[-1]
+        assert arrival.last_node_id == "x0y0" and arrival.driving
+        instant(robot, "startCharging", 4.0)
+        (state,) = run(robot, 1, start_s=4.0)
+        assert status_of(state, "i-1") is ActionStatus.FINISHED
+        assert state.battery_state.charging
+
     def test_a_dead_robot_can_charge(self, depot):
         robot = SimRobot("amr-1", depot, "x0y0", battery=0.0)
         instant(robot, "startCharging", 1.0)

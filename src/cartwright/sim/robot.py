@@ -265,7 +265,7 @@ class SimRobot:
     def _start_charging(self) -> tuple[bool, str | None]:
         if self.node not in self._chargers:
             return False, f"{self.node} is not a charger"
-        if self.is_busy or self.driving:
+        if self.is_busy:
             return False, "still busy with an order"
         self.charging = True
         return True, None
