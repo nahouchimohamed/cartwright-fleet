@@ -7,6 +7,9 @@ A node is unlocked once the robot has driven past it.
 
 When robots wait on each other in a cycle, the lowest priority robot steps aside into a free
 node off every route (a *detour*) and resumes once the robot it yielded to has passed.
+
+A robot that waits behind one that has stopped for good (parked, charging) cannot expect it to
+move, so after ``replan_after`` steps it looks for a way around.
 """
 
 from __future__ import annotations
@@ -82,14 +85,24 @@ def _stalled(track: Track) -> bool:
 
 
 class TrafficController:
-    def __init__(self, wh: Warehouse, *, lookahead: int = 4, side_step_depth: int = 6) -> None:
+    def __init__(
+        self,
+        wh: Warehouse,
+        *,
+        lookahead: int = 4,
+        side_step_depth: int = 6,
+        replan_after: int = 3,
+    ) -> None:
         if lookahead < 1:
             raise ValueError("lookahead must be at least 1")
         if side_step_depth < 1:
             raise ValueError("side_step_depth must be at least 1")
+        if replan_after < 1:
+            raise ValueError("replan_after must be at least 1")
         self.wh = wh
         self.lookahead = lookahead
         self.side_step_depth = side_step_depth
+        self.replan_after = replan_after
         self.locks = LockTable()
         self._tracks: dict[str, Track] = {}
         self._stations = frozenset(station.node for station in wh.stations.values())
@@ -214,6 +227,7 @@ class TrafficController:
         ]
         self._reported = set(cycles)
         events.extend(self._resolve(cycles, now_s, rerouted))
+        self._replan_around_parked(rerouted)
         changed = sorted(
             serial for serial, track in self._tracks.items() if track.released != before.get(serial)
         )
@@ -278,6 +292,27 @@ class TrafficController:
                     events.append(DeadlockUnresolved(at_s=now_s, robots=cycle))
         self._unresolved = unresolved
         return events
+
+    def _replan_around_parked(self, rerouted: set[str]) -> None:
+        """Send robots that wait behind a robot at rest on a route that avoids it, if one exists."""
+        for serial in sorted(self._tracks):
+            track = self._tracks[serial]
+            if serial in rerouted or track.detour is not None or track.arrived:
+                continue
+            if not _stalled(track) or track.wait_ticks < self.replan_after:
+                continue
+            blocker = self._tracks.get(track.blocked_by or "")
+            if blocker is None or not blocker.arrived:
+                continue
+            held = {n for n, holder in self.locks.snapshot().items() if holder != serial}
+            itinerary = route_through(
+                self.wh, track.node, self._pending_waypoints(track), occupied=held
+            )
+            if itinerary is None or blocker.node in itinerary.nodes[1:]:
+                continue
+            self._install_route(track, list(itinerary.nodes))
+            self._extend(track)
+            rerouted.add(serial)
 
     def _victim_key(self, serial: str) -> tuple[int, int, str]:
         """Lowest priority first; of equals the robot that has waited less yields."""

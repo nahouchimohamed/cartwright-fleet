@@ -45,6 +45,7 @@ class FleetConfig(_Section):
 class TrafficConfig(_Section):
     lookahead: int = Field(4, ge=1, le=16)
     side_step_depth: int = Field(6, ge=1, le=20)
+    replan_after: int = Field(3, ge=1)
 
 
 class BatteryConfig(_Section):

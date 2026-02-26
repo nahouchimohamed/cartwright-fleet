@@ -123,7 +123,10 @@ class FleetManager:
         config = self.settings
         self.registry = RobotRegistry(config.fleet.heartbeat_timeout_s)
         self.traffic = TrafficController(
-            wh, lookahead=config.traffic.lookahead, side_step_depth=config.traffic.side_step_depth
+            wh,
+            lookahead=config.traffic.lookahead,
+            side_step_depth=config.traffic.side_step_depth,
+            replan_after=config.traffic.replan_after,
         )
         self.strategy = get_strategy(config.fleet.strategy)
         self.ctx = AllocationContext.for_warehouse(
