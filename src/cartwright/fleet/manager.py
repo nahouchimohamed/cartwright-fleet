@@ -31,6 +31,7 @@ from cartwright.fleet.orders import (
     per_stop_actions,
 )
 from cartwright.fleet.outbound import Outbound
+from cartwright.fleet.policies import IdlePolicy
 from cartwright.fleet.registry import RobotRecord, RobotRegistry
 from cartwright.logging import get_logger, log_context
 from cartwright.map import MapError, Warehouse
@@ -52,7 +53,7 @@ from cartwright.protocol.messages import (
     State,
 )
 from cartwright.routing import route_through
-from cartwright.tasks import Stop, Task, TaskState
+from cartwright.tasks import Stop, Task, TaskKind, TaskState
 from cartwright.traffic import TrafficController, TrafficError
 
 log = get_logger("fleet")
@@ -147,6 +148,7 @@ class FleetManager:
         self._order_seq = 0
         self._instant_seq = 0
         self._out: list[Outbound] = []
+        self.policy = IdlePolicy(self)
 
     # -- tasks --------------------------------------------------------------------------------
 
@@ -246,7 +248,7 @@ class FleetManager:
         if action.action_id in dispatch.confirmed:
             return False
         dispatch.confirmed.add(action.action_id)
-        instant_id = self._send_instant(
+        instant_id = self.send_instant(
             task.robot, InstantActionType.CONFIRM_PICK, actionId=action.action_id
         )
         dispatch.confirms[instant_id] = action.action_id
@@ -276,7 +278,7 @@ class FleetManager:
             return None
         return None
 
-    def _send_instant(self, serial: str, action_type: InstantActionType, **params: str) -> str:
+    def send_instant(self, serial: str, action_type: InstantActionType, **params: str) -> str:
         """Queue an instant action; it leaves with the next tick. Returns its action id."""
         self._instant_seq += 1
         action_id = f"i-{self._instant_seq:06d}"
@@ -339,7 +341,11 @@ class FleetManager:
             with log_context(robot=serial):
                 log.warning("robot went silent")
         self._sync_robots()
+        self.policy.supervise_charging()
+        self.policy.send_low_robots_to_charge()
         self._allocate()
+        if self.settings.fleet.park_idle:
+            self.policy.park_idle_robots()
         self._plan_traffic()
         self._publish_robot_status()
         out, self._out = self._out, []
@@ -465,13 +471,18 @@ class FleetManager:
         self._transition(task, TaskState.DONE)
         del self._dispatch[serial]
         self.traffic.clear_route(serial)
+        if task.kind is TaskKind.CHARGE:
+            self.policy.start_charging(serial)
 
     # -- allocation ---------------------------------------------------------------------------
 
-    def _idle_robots(self) -> list[RobotRecord]:
+    def idle_robots(self) -> list[RobotRecord]:
+        """Robots that can take work: connected, tracked, done with their order, not charging."""
         found = []
         for record in self.registry.online():
             if record.state is None or record.serial in self._dispatch:
+                continue
+            if self.policy.holds(record.serial) or record.charging:
                 continue
             if not self.traffic.has_robot(record.serial) or not record.order_complete:
                 continue
@@ -482,7 +493,7 @@ class FleetManager:
         queued = self.tasks(TaskState.QUEUED)
         if not queued:
             return
-        robots = self._idle_robots()
+        robots = self.idle_robots()
         if not robots:
             return
         window = self.settings.fleet.allocation_window
@@ -491,6 +502,16 @@ class FleetManager:
         assignment = self.strategy.assign(views, candidates, self.ctx)
         for task_id, serial in sorted(assignment.items()):
             self._dispatch_task(self._tasks[task_id], serial)
+
+    def start_task(self, task: Task, serial: str) -> Task:
+        """Submit ``task`` and give it to ``serial`` right away, without the allocator."""
+        self.submit(task)
+        self._dispatch_task(task, serial)
+        return task
+
+    def destinations(self) -> set[str]:
+        """The last stop of every task in progress."""
+        return {dispatch.stop_nodes[-1] for dispatch in self._dispatch.values()}
 
     def _dispatch_task(self, task: Task, serial: str) -> None:
         record = self.registry.require(serial)
@@ -583,6 +604,8 @@ class FleetManager:
             return "error"
         if serial in self._dispatch:
             return "working"
+        if record.charging or self.policy.holds(serial):
+            return "charging"
         return "idle"
 
     def _publish_robot_status(self) -> None:

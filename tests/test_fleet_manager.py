@@ -245,7 +245,9 @@ class TestOrders:
         assert located == {"x3y0": ["load"], "x6y0": ["unload"]}
 
     def test_a_second_task_gets_a_new_order_id(self, corridor_wh):
-        fleet, _ = make_fleet(corridor_wh, {"amr-1": "x0y0"})
+        fleet, _ = make_fleet(
+            corridor_wh, {"amr-1": "x0y0"}, config=settings(fleet={"park_idle": False})
+        )
         audit = OrderAudit()
         first = fleet.manager.submit(haul("x2y0", "x3y0"))
         second = fleet.manager.submit(haul("x3y0", "x1y0"))

@@ -16,11 +16,13 @@ from cartwright.fleet.orders import (
     stop_actions,
 )
 from cartwright.fleet.outbound import Outbound
+from cartwright.fleet.policies import IdlePolicy
 from cartwright.fleet.registry import RobotRecord, RobotRegistry, StateUpdate, UnknownRobot
 
 __all__ = [
     "DuplicateTask",
     "FleetManager",
+    "IdlePolicy",
     "NotAwaitingConfirmation",
     "OrderBuildError",
     "OrderBuilder",

@@ -148,13 +148,13 @@ class TestConfirm:
     def test_a_refused_confirmation_can_be_sent_again(self, lone):
         fleet, _, task = lone
         fleet.run_until(waiting(fleet, task), max_ticks=40)
-        send = fleet.manager._send_instant
-        fleet.manager._send_instant = lambda serial, kind, **_: send(
+        send = fleet.manager.send_instant
+        fleet.manager.send_instant = lambda serial, kind, **_: send(
             serial, kind, actionId="not-a-pick"
         )
         assert fleet.manager.confirm(task.id) is True
         fleet.run(3)
-        del fleet.manager._send_instant
+        del fleet.manager.send_instant
         assert fleet.manager.awaiting_confirmation(task.id) is not None
         assert fleet.manager.confirm(task.id) is True
         fleet.run_until(lambda: task.stop_index == 1, max_ticks=10)

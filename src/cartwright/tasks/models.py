@@ -93,6 +93,8 @@ class Task(BaseModel):
     updated_at_s: float = 0.0
     finished_at_s: float | None = None
     failure_reason: str | None = None
+    auto: bool = False
+    """Created by the manager itself (charging, parking), not submitted by a client."""
 
     @model_validator(mode="after")
     def _stops_match_kind(self) -> Task:

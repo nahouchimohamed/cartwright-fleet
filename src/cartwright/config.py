@@ -40,6 +40,7 @@ class FleetConfig(_Section):
     heartbeat_timeout_s: float = Field(10.0, gt=0)
     strategy: Literal["hungarian", "greedy", "auction"] = "hungarian"
     allocation_window: int = Field(32, ge=1)
+    park_idle: bool = True
 
 
 class TrafficConfig(_Section):
