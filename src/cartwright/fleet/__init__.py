@@ -1,6 +1,7 @@
 """Fleet core: robot registry, order building and the dispatch loop."""
 
 from cartwright.fleet.manager import (
+    ClaimRejected,
     DuplicateTask,
     FleetManager,
     NotAwaitingConfirmation,
@@ -20,6 +21,7 @@ from cartwright.fleet.policies import IdlePolicy
 from cartwright.fleet.registry import RobotRecord, RobotRegistry, StateUpdate, UnknownRobot
 
 __all__ = [
+    "ClaimRejected",
     "DuplicateTask",
     "FleetManager",
     "IdlePolicy",

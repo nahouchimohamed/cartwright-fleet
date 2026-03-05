@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from cartwright.allocation import AllocationContext, Capabilities, get_strategy
+from cartwright.allocation import AllocationContext, Capabilities, get_strategy, infeasibility
 from cartwright.config import Settings
 from cartwright.events import (
     EventBus,
@@ -69,6 +69,10 @@ class UnknownTask(KeyError):
 
 class NotAwaitingConfirmation(ValueError):
     """The task is not standing at a pick stop that needs confirming."""
+
+
+class ClaimRejected(ValueError):
+    """A robot cannot be given the task it was claimed for. The message says why."""
 
 
 class DuplicateTask(TaskRejected):
@@ -489,7 +493,30 @@ class FleetManager:
             found.append(record)
         return found
 
+    def claim(self, task_id: str, serial: str) -> Task:
+        """Give a queued task to a robot of the caller's choice, bypassing the allocator.
+
+        This is how a picker takes a robot in ``claim`` dispatch mode. It works in ``auto`` mode
+        too, as long as the task is claimed before the next tick. Raises :class:`UnknownTask`,
+        :class:`UnknownRobot` or :class:`ClaimRejected`.
+        """
+        task = self._tasks.get(task_id)
+        if task is None:
+            raise UnknownTask(task_id)
+        record = self.registry.require(serial)
+        if task.state is not TaskState.QUEUED:
+            raise ClaimRejected(f"task {task_id} is {task.state.value}, not QUEUED")
+        if serial not in {robot.serial for robot in self.idle_robots()}:
+            raise ClaimRejected(f"robot {serial} is not available for work")
+        reason = infeasibility(record.view(), task, self.ctx)
+        if reason is not None:
+            raise ClaimRejected(f"robot {serial} cannot take task {task_id}: {reason}")
+        self._dispatch_task(task, serial)
+        return task
+
     def _allocate(self) -> None:
+        if self.settings.fleet.dispatch != "auto":
+            return
         queued = self.tasks(TaskState.QUEUED)
         if not queued:
             return

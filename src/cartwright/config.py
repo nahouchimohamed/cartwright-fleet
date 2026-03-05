@@ -39,6 +39,8 @@ class FleetConfig(_Section):
     tick_s: float = Field(1.0, gt=0)
     heartbeat_timeout_s: float = Field(10.0, gt=0)
     strategy: Literal["hungarian", "greedy", "auction"] = "hungarian"
+    dispatch: Literal["auto", "claim"] = "auto"
+    """``auto`` lets the allocator assign tasks; ``claim`` leaves that to :meth:`claim` calls."""
     allocation_window: int = Field(32, ge=1)
     park_idle: bool = True
 
