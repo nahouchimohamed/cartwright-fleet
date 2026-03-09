@@ -10,7 +10,7 @@ from cartwright.events import Event, EventBus
 from cartwright.fleet import FleetManager
 from cartwright.map import Warehouse
 from cartwright.protocol.enums import Topic
-from cartwright.protocol.messages import Order
+from cartwright.protocol.messages import InstantActions, Order
 from cartwright.protocol.validate import validate_order
 from cartwright.sim import FaultPlan, SimFleet
 
@@ -38,6 +38,16 @@ def make_fleet(
     return fleet, events
 
 
+def restart(fleet: SimFleet, *, config: Settings | None = None) -> tuple[SimFleet, list[Event]]:
+    """A new manager for robots that kept running: what a process restart looks like."""
+    bus = EventBus()
+    events: list[Event] = []
+    bus.subscribe(Event, events.append)
+    old = fleet.manager
+    manager = FleetManager(old.wh, config or old.settings, bus=bus)
+    return SimFleet(manager, fleet.hub), events
+
+
 def events_of(events: list[Event], kind: type[Event]) -> list[Event]:
     return [event for event in events if isinstance(event, kind)]
 
@@ -48,10 +58,14 @@ class OrderAudit:
     def __init__(self) -> None:
         self.latest: dict[str, Order] = {}
         self.sent: dict[str, list[Order]] = defaultdict(list)
+        self.instants: dict[str, list[str]] = defaultdict(list)
         self.problems: list[str] = []
 
     def __call__(self, messages: list[Any]) -> None:
         for message in messages:
+            if message.topic is Topic.INSTANT_ACTIONS:
+                actions = InstantActions.model_validate(message.payload).actions
+                self.instants[message.serial].extend(a.action_type for a in actions)
             if message.topic is not Topic.ORDER:
                 continue
             order = Order.model_validate(message.payload)

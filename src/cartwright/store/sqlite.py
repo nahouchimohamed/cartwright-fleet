@@ -22,7 +22,9 @@ from cartwright.store.migrations import MIGRATIONS, migrate
 from cartwright.tasks import Task, TaskState
 
 if TYPE_CHECKING:
-    from cartwright.fleet import FleetManager
+    from cartwright.fleet import FleetManager, RestoreSummary
+
+ORDER_SEQ = "order_seq"
 
 
 class StoreError(RuntimeError):
@@ -188,5 +190,12 @@ class SqliteStore:
                     task = manager.task(event.task_id)
                     if task is not None:
                         self.save_task(task)
+                    self.set_meta(ORDER_SEQ, str(manager.order_seq))
 
         manager.bus.subscribe(Event, record)
+
+    def recover(self, manager: FleetManager) -> RestoreSummary:
+        """Hand the stored tasks to a new manager. Call :meth:`attach` first, so the changes
+        recovery makes are saved too."""
+        order_seq = int(self.get_meta(ORDER_SEQ, "0") or 0)
+        return manager.restore(self.list_tasks(), order_seq=order_seq)

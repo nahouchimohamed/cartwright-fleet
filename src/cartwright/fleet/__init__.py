@@ -5,6 +5,7 @@ from cartwright.fleet.manager import (
     DuplicateTask,
     FleetManager,
     NotAwaitingConfirmation,
+    RestoreSummary,
     TaskRejected,
     UnknownTask,
 )
@@ -29,6 +30,7 @@ __all__ = [
     "OrderBuildError",
     "OrderBuilder",
     "Outbound",
+    "RestoreSummary",
     "RobotRecord",
     "RobotRegistry",
     "StateUpdate",

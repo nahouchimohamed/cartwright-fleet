@@ -13,6 +13,7 @@ grew gets an order or an order update.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from cartwright.allocation import AllocationContext, Capabilities, get_strategy, infeasibility
@@ -58,6 +59,13 @@ from cartwright.traffic import TrafficController, TrafficError
 
 log = get_logger("fleet")
 
+ORPHAN_RETRY_S = 10.0
+
+
+def _task_number(task_id: str) -> int | None:
+    prefix, _, digits = task_id.partition("-")
+    return int(digits) if prefix == "t" and digits.isdigit() else None
+
 
 class TaskRejected(ValueError):
     """The task cannot be accepted as submitted."""
@@ -65,6 +73,17 @@ class TaskRejected(ValueError):
 
 class UnknownTask(KeyError):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class RestoreSummary:
+    """What :meth:`FleetManager.restore` did with the tasks it was given."""
+
+    loaded: int
+    requeued: tuple[str, ...]
+    """Tasks that were in flight when the manager stopped and are queued again."""
+    dropped: tuple[str, ...]
+    """Automatic trips (charging, parking) that were cancelled instead of resumed."""
 
 
 class NotAwaitingConfirmation(ValueError):
@@ -152,6 +171,7 @@ class FleetManager:
         self._order_seq = 0
         self._instant_seq = 0
         self._out: list[Outbound] = []
+        self._orphans: dict[str, tuple[str, float]] = {}
         self.policy = IdlePolicy(self)
 
     # -- tasks --------------------------------------------------------------------------------
@@ -178,6 +198,44 @@ class FleetManager:
             self._refs[task.external_ref] = task.id
         self.bus.publish(TaskStateChanged(at_s=now, task_id=task.id, old="NEW", new="QUEUED"))
         return task
+
+    @property
+    def order_seq(self) -> int:
+        """How many orders this manager has issued; persist it to keep order ids unique."""
+        return self._order_seq
+
+    def restore(
+        self, tasks: Iterable[Task], *, order_seq: int = 0, now_s: float | None = None
+    ) -> RestoreSummary:
+        """Load the tasks of an earlier run into a manager that has none yet.
+
+        Finished tasks become history. Tasks that were assigned or under way go back to QUEUED,
+        because the robots' orders are gone with the old manager; automatic trips are cancelled.
+        ``order_seq`` is the highest order number used so far.
+        """
+        if self._tasks:
+            raise RuntimeError("restore() needs a manager that has no tasks yet")
+        if now_s is not None:
+            self.now_s = now_s
+        requeued: list[str] = []
+        dropped: list[str] = []
+        loaded = 0
+        for task in tasks:
+            loaded += 1
+            self._tasks[task.id] = task
+            self._task_seq = max(self._task_seq, _task_number(task.id) or 0)
+            if task.external_ref is not None:
+                self._refs[task.external_ref] = task.id
+            if task.is_terminal:
+                continue
+            if task.auto:
+                self._transition(task, TaskState.CANCELLED)
+                dropped.append(task.id)
+            elif task.state is not TaskState.QUEUED:
+                self._transition(task, TaskState.QUEUED)
+                requeued.append(task.id)
+        self._order_seq = max(self._order_seq, order_seq)
+        return RestoreSummary(loaded, tuple(requeued), tuple(dropped))
 
     def task(self, task_id: str) -> Task | None:
         return self._tasks.get(task_id)
@@ -366,6 +424,31 @@ class FleetManager:
             dispatch = self._dispatch.get(record.serial)
             if dispatch is not None:
                 self._progress(record, dispatch)
+            else:
+                self._clear_orphan(record)
+
+    def _clear_orphan(self, record: RobotRecord) -> None:
+        """Cancel an order the robot still carries but this manager knows nothing about.
+
+        That happens when the manager restarted while robots were driving. Without this the
+        robot would refuse every new order as long as it thinks it is busy.
+        """
+        serial, state = record.serial, record.state
+        assert state is not None
+        if record.order_complete:
+            self._orphans.pop(serial, None)
+            return
+        asked = self._orphans.get(serial)
+        if (
+            asked is not None
+            and asked[0] == state.order_id
+            and self.now_s - asked[1] < ORPHAN_RETRY_S
+        ):
+            return
+        with log_context(robot=serial):
+            log.warning("robot carries unknown order %s, cancelling it", state.order_id)
+        self.send_instant(serial, InstantActionType.CANCEL_ORDER)
+        self._orphans[serial] = (state.order_id, self.now_s)
 
     def _ensure_tracked(self, record: RobotRecord) -> bool:
         serial, node = record.serial, record.node
