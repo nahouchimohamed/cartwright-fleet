@@ -1,0 +1,95 @@
+"""What the endpoints share: the manager, the store, the clock and the tick loop.
+
+The manager is not thread safe. Everything that touches it runs on the event loop thread: the
+endpoints are ``async`` and the tick loop is a task on the same loop.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+from typing import Annotated
+
+from fastapi import Depends, Request
+
+from cartwright.fleet import FleetManager, Outbound
+from cartwright.logging import get_logger
+from cartwright.store import SqliteStore
+
+log = get_logger("api")
+
+STALE_AFTER_TICKS = 5
+"""The loop counts as stalled after this many missed ticks."""
+
+
+class Service:
+    def __init__(
+        self,
+        manager: FleetManager,
+        *,
+        store: SqliteStore | None = None,
+        clock: Callable[[], float] = time.time,
+        dev: bool = False,
+    ) -> None:
+        self.manager = manager
+        self.store = store
+        self.clock = clock
+        self.dev = dev
+        self.expects_ticks = False
+        self.last_tick_at: float | None = None
+        self.last_tick_error: str | None = None
+
+    # -- the tick loop ------------------------------------------------------------------------
+
+    async def step(self, now_s: float | None = None) -> list[Outbound]:
+        """Run one manager tick and return what it wants sent."""
+        now = self.clock() if now_s is None else now_s
+        out = self.manager.tick(now)
+        self.last_tick_at = now
+        return out
+
+    async def run(self) -> None:
+        """Tick at the configured rate until cancelled. A failing tick is logged, not fatal."""
+        interval = self.manager.settings.fleet.tick_s
+        loop = asyncio.get_running_loop()
+        due = loop.time()
+        while True:
+            try:
+                await self.step()
+                self.last_tick_error = None
+            except Exception as exc:
+                self.last_tick_error = f"{type(exc).__name__}: {exc}"
+                log.exception("tick failed")
+            due += interval
+            delay = due - loop.time()
+            if delay < 0:
+                due, delay = loop.time(), 0.0
+            await asyncio.sleep(delay)
+
+    # -- readiness ----------------------------------------------------------------------------
+
+    def problems(self) -> list[str]:
+        """Why the service cannot do its job right now; empty when it can."""
+        found: list[str] = []
+        if self.store is not None:
+            try:
+                self.store.ping()
+            except Exception as exc:
+                found.append(f"store: {exc}")
+        if self.expects_ticks:
+            interval = self.manager.settings.fleet.tick_s
+            if self.last_tick_at is None:
+                found.append("tick loop has not run yet")
+            elif (age := self.clock() - self.last_tick_at) > STALE_AFTER_TICKS * interval:
+                found.append(f"tick loop stalled for {age:.0f}s")
+            if self.last_tick_error is not None:
+                found.append(f"last tick failed: {self.last_tick_error}")
+        return found
+
+
+def get_service(request: Request) -> Service:
+    return request.app.state.service
+
+
+ServiceDep = Annotated[Service, Depends(get_service)]

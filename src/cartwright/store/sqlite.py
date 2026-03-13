@@ -64,6 +64,11 @@ class SqliteStore:
         with self._lock:
             self._conn.close()
 
+    def ping(self) -> None:
+        """Raises when the database cannot be used, for example after :meth:`close`."""
+        with self._lock:
+            self._conn.execute("SELECT 1").fetchone()
+
     # -- transactions -------------------------------------------------------------------------
 
     @contextmanager

@@ -1,0 +1,87 @@
+"""Application factory."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse
+
+from cartwright import __version__
+from cartwright.api import maps
+from cartwright.api.errors import install_error_handlers
+from cartwright.api.service import Service, ServiceDep
+from cartwright.fleet import FleetManager
+from cartwright.logging import get_logger, log_context
+from cartwright.store import SqliteStore
+
+log = get_logger("api")
+
+REQUEST_ID_HEADER = "X-Request-ID"
+
+
+def create_app(
+    manager: FleetManager,
+    *,
+    store: SqliteStore | None = None,
+    dev: bool = False,
+    tick_loop: bool = True,
+    clock: Callable[[], float] = time.time,
+) -> FastAPI:
+    """Build the API around ``manager``.
+
+    With ``tick_loop`` the app ticks the manager at ``fleet.tick_s`` while it runs. Tests and
+    simulations turn that off and call :meth:`Service.step` themselves.
+    """
+    service = Service(manager, store=store, clock=clock, dev=dev)
+    service.expects_ticks = tick_loop
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        runner = asyncio.create_task(service.run()) if tick_loop else None
+        try:
+            yield
+        finally:
+            if runner is not None:
+                runner.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await runner
+
+    app = FastAPI(title="Cartwright", version=__version__, lifespan=lifespan)
+    app.state.service = service
+    install_error_handlers(app)
+
+    @app.middleware("http")
+    async def request_context(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        request_id = request.headers.get(REQUEST_ID_HEADER) or uuid.uuid4().hex[:12]
+        with log_context(request_id=request_id):
+            response = await call_next(request)
+        response.headers[REQUEST_ID_HEADER] = request_id
+        return response
+
+    @app.get("/healthz", tags=["health"])
+    async def healthz() -> dict[str, str]:
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/readyz", tags=["health"])
+    async def readyz(service: ServiceDep) -> JSONResponse:
+        problems = service.problems()
+        body: dict[str, Any] = {
+            "status": "not_ready" if problems else "ready",
+            "ticks": service.manager.ticks,
+            "robots": len(service.manager.registry),
+        }
+        if problems:
+            body["problems"] = problems
+        return JSONResponse(body, status_code=503 if problems else 200)
+
+    app.include_router(maps.router)
+    return app
