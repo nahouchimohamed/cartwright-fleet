@@ -28,6 +28,13 @@ class TaskStateChanged(Event):
 
 
 @dataclass(frozen=True, slots=True)
+class TaskPriorityChanged(Event):
+    task_id: str
+    old: int
+    new: int
+
+
+@dataclass(frozen=True, slots=True)
 class RobotStateChanged(Event):
     serial: str
     old: str

@@ -17,7 +17,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cartwright.events import Event, TaskStateChanged, event_kind, event_to_dict
+from cartwright.events import (
+    Event,
+    TaskPriorityChanged,
+    TaskStateChanged,
+    event_kind,
+    event_to_dict,
+)
 from cartwright.store.migrations import MIGRATIONS, migrate
 from cartwright.tasks import Task, TaskState
 
@@ -191,7 +197,7 @@ class SqliteStore:
         def record(event: Event) -> None:
             with self.transaction():
                 self.append_event(event.at_s, event_kind(event), event_to_dict(event))
-                if isinstance(event, TaskStateChanged):
+                if isinstance(event, TaskStateChanged | TaskPriorityChanged):
                     task = manager.task(event.task_id)
                     if task is not None:
                         self.save_task(task)

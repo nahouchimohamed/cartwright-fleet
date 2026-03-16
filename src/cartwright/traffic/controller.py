@@ -153,6 +153,9 @@ class TrafficController:
         if priority is not None:
             track.priority = priority
 
+    def set_priority(self, serial: str, priority: int) -> None:
+        self._track(serial).priority = priority
+
     def clear_route(self, serial: str) -> None:
         """The robot stands still at its node; locks ahead of it are released."""
         self.set_route(serial, [self._track(serial).node])

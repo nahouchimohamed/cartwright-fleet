@@ -23,6 +23,7 @@ from cartwright.events import (
     PickConfirmed,
     PickRequested,
     RobotStateChanged,
+    TaskPriorityChanged,
     TaskStateChanged,
 )
 from cartwright.fleet.orders import (
@@ -84,6 +85,10 @@ class RestoreSummary:
     """Tasks that were in flight when the manager stopped and are queued again."""
     dropped: tuple[str, ...]
     """Automatic trips (charging, parking) that were cancelled instead of resumed."""
+
+
+class TaskFinished(ValueError):
+    """The task is DONE, FAILED or CANCELLED and can no longer be changed."""
 
 
 class NotAwaitingConfirmation(ValueError):
@@ -236,6 +241,60 @@ class FleetManager:
                 requeued.append(task.id)
         self._order_seq = max(self._order_seq, order_seq)
         return RestoreSummary(loaded, tuple(requeued), tuple(dropped))
+
+    def cancel(self, task_id: str) -> Task:
+        """Stop a task that has not finished. A robot working on it drops its order.
+
+        Raises :class:`UnknownTask`, or :class:`TaskFinished` when the task is already over.
+        """
+        task = self._require(task_id)
+        if task.is_terminal:
+            raise TaskFinished(f"task {task_id} is already {task.state.value}")
+        if task.robot is not None:
+            self._release(task.robot, task_id)
+        self._transition(task, TaskState.CANCELLED)
+        return task
+
+    def set_priority(self, task_id: str, priority: int) -> Task:
+        """Change the priority of a task that has not finished, also while a robot drives it."""
+        task = self._require(task_id)
+        if not 0 <= priority <= 9:
+            raise TaskRejected("priority must be between 0 and 9")
+        if task.is_terminal:
+            raise TaskFinished(f"task {task_id} is already {task.state.value}")
+        old = task.priority
+        if priority == old:
+            return task
+        task.priority = priority
+        task.updated_at_s = self.now_s
+        if task.robot is not None:
+            dispatch = self._dispatch.get(task.robot)
+            if dispatch is not None and dispatch.task_id == task_id:
+                self.traffic.set_priority(task.robot, priority)
+        self.bus.publish(
+            TaskPriorityChanged(at_s=self.now_s, task_id=task_id, old=old, new=priority)
+        )
+        return task
+
+    def _require(self, task_id: str) -> Task:
+        task = self._tasks.get(task_id)
+        if task is None:
+            raise UnknownTask(task_id)
+        return task
+
+    def _release(self, serial: str, task_id: str) -> None:
+        """Take the order away from ``serial``; traffic control forgets its route."""
+        dispatch = self._dispatch.get(serial)
+        if dispatch is None or dispatch.task_id != task_id:
+            return
+        del self._dispatch[serial]
+        self.traffic.clear_route(serial)
+        self._abandon_order(serial, dispatch.order_id)
+
+    def _abandon_order(self, serial: str, order_id: str) -> None:
+        """Tell the robot to drop its order. :meth:`_clear_orphan` repeats it if it gets lost."""
+        self.send_instant(serial, InstantActionType.CANCEL_ORDER)
+        self._orphans[serial] = (order_id, self.now_s)
 
     def task(self, task_id: str) -> Task | None:
         return self._tasks.get(task_id)
@@ -447,8 +506,7 @@ class FleetManager:
             return
         with log_context(robot=serial):
             log.warning("robot carries unknown order %s, cancelling it", state.order_id)
-        self.send_instant(serial, InstantActionType.CANCEL_ORDER)
-        self._orphans[serial] = (state.order_id, self.now_s)
+        self._abandon_order(serial, state.order_id)
 
     def _ensure_tracked(self, record: RobotRecord) -> bool:
         serial, node = record.serial, record.node

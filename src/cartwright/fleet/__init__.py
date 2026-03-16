@@ -6,6 +6,7 @@ from cartwright.fleet.manager import (
     FleetManager,
     NotAwaitingConfirmation,
     RestoreSummary,
+    TaskFinished,
     TaskRejected,
     UnknownTask,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "RobotRecord",
     "RobotRegistry",
     "StateUpdate",
+    "TaskFinished",
     "TaskRejected",
     "UnknownRobot",
     "UnknownTask",
