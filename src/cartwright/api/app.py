@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from cartwright import __version__
-from cartwright.api import auth, maps, tasks
+from cartwright.api import auth, maps, robots, tasks
 from cartwright.api.errors import install_error_handlers
 from cartwright.api.service import Service, ServiceDep
 from cartwright.fleet import FleetManager
@@ -91,5 +91,6 @@ def create_app(
 
     app.include_router(auth.router)
     app.include_router(maps.router)
+    app.include_router(robots.router)
     app.include_router(tasks.router)
     return app
