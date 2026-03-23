@@ -424,6 +424,35 @@ class FleetManager:
 
     # -- robots -------------------------------------------------------------------------------
 
+    def pause(self, serial: str) -> str:
+        """Stop the robot where it is (``startPause``). It keeps its order and its locks."""
+        self.registry.require(serial)
+        return self.send_instant(serial, InstantActionType.START_PAUSE)
+
+    def resume(self, serial: str) -> str:
+        """Let a paused robot drive on (``stopPause``)."""
+        self.registry.require(serial)
+        return self.send_instant(serial, InstantActionType.STOP_PAUSE)
+
+    def cancel_order(self, serial: str) -> Task | None:
+        """Take the order away from ``serial``. Its task goes back to the queue.
+
+        Any robot can get the task next, this one included. Automatic trips (charging,
+        parking) are cancelled instead. Returns the task, or ``None`` when the manager had
+        nothing assigned to the robot.
+        """
+        record = self.registry.require(serial)
+        dispatch = self._dispatch.get(serial)
+        if dispatch is None:
+            state = record.state
+            if state is not None and not record.order_complete:
+                self._abandon_order(serial, state.order_id)
+            return None
+        task = self._tasks[dispatch.task_id]
+        self._release(serial, task.id)
+        self._transition(task, TaskState.CANCELLED if task.auto else TaskState.QUEUED)
+        return task
+
     def register_robot(self, serial: str, capabilities: Capabilities | None = None) -> RobotRecord:
         """Declare a robot before it connects, with the capabilities it offers."""
         return self.registry.register(serial, capabilities)
