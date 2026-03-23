@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from cartwright import __version__
-from cartwright.api import maps, tasks
+from cartwright.api import auth, maps, tasks
 from cartwright.api.errors import install_error_handlers
 from cartwright.api.service import Service, ServiceDep
 from cartwright.fleet import FleetManager
@@ -41,6 +41,12 @@ def create_app(
     """
     service = Service(manager, store=store, clock=clock, dev=dev)
     service.expects_ticks = tick_loop
+    if store is not None:
+        service.keys = auth.KeyBook(store)
+    if dev:
+        log.warning("authentication is disabled: every request is treated as an admin")
+    elif store is None:
+        log.warning("there is no store to check API keys against: every request will be refused")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -83,6 +89,7 @@ def create_app(
             body["problems"] = problems
         return JSONResponse(body, status_code=503 if problems else 200)
 
+    app.include_router(auth.router)
     app.include_router(maps.router)
     app.include_router(tasks.router)
     return app

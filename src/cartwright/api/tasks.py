@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field
 
+from cartwright.api.auth import DISPATCH, READ
 from cartwright.api.errors import ApiError
 from cartwright.api.service import ServiceDep
 from cartwright.fleet import (
@@ -115,7 +116,7 @@ def _unknown(task_id: str) -> ApiError:
     return ApiError(404, "task_not_found", f"there is no task {task_id}")
 
 
-@router.post("", status_code=201, response_model=TaskOut)
+@router.post("", status_code=201, response_model=TaskOut, dependencies=[DISPATCH])
 async def create_task(body: TaskIn, response: Response, service: ServiceDep) -> TaskOut:
     manager = service.manager
     task = build_task(body)
@@ -138,7 +139,7 @@ async def create_task(body: TaskIn, response: Response, service: ServiceDep) -> 
     return task_view(manager, task)
 
 
-@router.get("", response_model=TaskList)
+@router.get("", response_model=TaskList, dependencies=[READ])
 async def list_tasks(
     service: ServiceDep,
     state: TaskState | None = None,
@@ -149,7 +150,7 @@ async def list_tasks(
     return TaskList(items=[task_view(manager, task) for task in found])
 
 
-@router.get("/{task_id}", response_model=TaskOut)
+@router.get("/{task_id}", response_model=TaskOut, dependencies=[READ])
 async def get_task(task_id: str, service: ServiceDep) -> TaskOut:
     task = service.manager.task(task_id)
     if task is None:
@@ -157,7 +158,7 @@ async def get_task(task_id: str, service: ServiceDep) -> TaskOut:
     return task_view(service.manager, task)
 
 
-@router.patch("/{task_id}", response_model=TaskOut)
+@router.patch("/{task_id}", response_model=TaskOut, dependencies=[DISPATCH])
 async def patch_task(task_id: str, body: TaskPatch, service: ServiceDep) -> TaskOut:
     manager = service.manager
     try:
@@ -169,7 +170,7 @@ async def patch_task(task_id: str, body: TaskPatch, service: ServiceDep) -> Task
     return task_view(manager, task)
 
 
-@router.post("/{task_id}/cancel", response_model=TaskOut)
+@router.post("/{task_id}/cancel", response_model=TaskOut, dependencies=[DISPATCH])
 async def cancel_task(task_id: str, service: ServiceDep) -> TaskOut:
     manager = service.manager
     try:
@@ -181,7 +182,7 @@ async def cancel_task(task_id: str, service: ServiceDep) -> TaskOut:
     return task_view(manager, task)
 
 
-@router.post("/{task_id}/confirm", response_model=TaskOut)
+@router.post("/{task_id}/confirm", response_model=TaskOut, dependencies=[DISPATCH])
 async def confirm_pick(task_id: str, service: ServiceDep) -> TaskOut:
     """The picker has put the items on the robot. Confirming twice is harmless."""
     manager = service.manager

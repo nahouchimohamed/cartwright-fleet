@@ -9,13 +9,16 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from fastapi import Depends, Request
 
 from cartwright.fleet import FleetManager, Outbound
 from cartwright.logging import get_logger
 from cartwright.store import SqliteStore
+
+if TYPE_CHECKING:
+    from cartwright.api.auth import KeyBook
 
 log = get_logger("api")
 
@@ -34,6 +37,7 @@ class Service:
     ) -> None:
         self.manager = manager
         self.store = store
+        self.keys: KeyBook | None = None
         self.clock = clock
         self.dev = dev
         self.expects_ticks = False

@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Response
 
+from cartwright.api.auth import READ
 from cartwright.api.service import ServiceDep
 from cartwright.map import Warehouse
 from cartwright.map.render import render_svg
@@ -29,12 +30,12 @@ def map_to_dict(wh: Warehouse) -> dict[str, Any]:
     }
 
 
-@router.get("/map")
+@router.get("/map", dependencies=[READ])
 async def get_map(service: ServiceDep) -> dict[str, Any]:
     return map_to_dict(service.manager.wh)
 
 
-@router.get("/map.svg")
+@router.get("/map.svg", dependencies=[READ])
 async def get_map_svg(service: ServiceDep) -> Response:
     wh = service.manager.wh
     return Response(render_svg(wh, title=wh.name), media_type="image/svg+xml")

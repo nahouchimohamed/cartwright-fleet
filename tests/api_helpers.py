@@ -30,6 +30,7 @@ def running_api(
     if store is not None:
         store.attach(fleet.manager)
     options.setdefault("tick_loop", False)
+    options.setdefault("dev", True)
     app = create_app(fleet.manager, store=store, **options)
     with TestClient(app) as client:
         yield client, fleet, app.state.service

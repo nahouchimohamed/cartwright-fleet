@@ -51,6 +51,18 @@ class StoredEvent:
     payload: dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class StoredKey:
+    id: int
+    prefix: str
+    key_hash: str
+    name: str
+    scopes: tuple[str, ...]
+    created_at: float
+    expires_at: float | None
+    revoked_at: float | None
+
+
 class SqliteStore:
     def __init__(
         self, path: str | Path = ":memory:", *, migrations: Sequence[str] = MIGRATIONS
@@ -188,6 +200,57 @@ class SqliteStore:
                 " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
+
+    # -- api keys -----------------------------------------------------------------------------
+
+    def add_api_key(
+        self,
+        *,
+        prefix: str,
+        key_hash: str,
+        name: str,
+        scopes: Iterable[str],
+        created_at: float,
+        expires_at: float | None = None,
+    ) -> int:
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO api_keys (prefix, key_hash, name, scopes, created_at, expires_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (prefix, key_hash, name, ",".join(sorted(scopes)), created_at, expires_at),
+            )
+            assert cursor.lastrowid is not None
+            return cursor.lastrowid
+
+    def api_keys(self, prefix: str | None = None) -> list[StoredKey]:
+        """All keys in creation order, or only those that start with ``prefix``."""
+        query, args = "SELECT * FROM api_keys", ()
+        if prefix is not None:
+            query, args = f"{query} WHERE prefix = ?", (prefix,)
+        with self._lock:
+            rows = self._conn.execute(f"{query} ORDER BY id", args).fetchall()
+        return [
+            StoredKey(
+                id=row["id"],
+                prefix=row["prefix"],
+                key_hash=row["key_hash"],
+                name=row["name"],
+                scopes=tuple(row["scopes"].split(",")),
+                created_at=row["created_at"],
+                expires_at=row["expires_at"],
+                revoked_at=row["revoked_at"],
+            )
+            for row in rows
+        ]
+
+    def revoke_api_key(self, key_id: int, at_s: float) -> bool:
+        """Returns False when the key does not exist or was revoked before."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+                (at_s, key_id),
+            )
+            return cursor.rowcount == 1
 
     # -- wiring -------------------------------------------------------------------------------
 

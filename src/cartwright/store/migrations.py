@@ -43,6 +43,19 @@ MIGRATIONS: tuple[str, ...] = (
         value TEXT NOT NULL
     );
     """,
+    """
+    CREATE TABLE api_keys (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        prefix     TEXT NOT NULL,
+        key_hash   TEXT NOT NULL UNIQUE,
+        name       TEXT NOT NULL,
+        scopes     TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        expires_at REAL,
+        revoked_at REAL
+    );
+    CREATE INDEX api_keys_prefix ON api_keys (prefix);
+    """,
 )
 
 
