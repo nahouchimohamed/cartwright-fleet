@@ -1,0 +1,63 @@
+"""How robots look to API clients. Shared by the endpoints and the live feed."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel
+
+from cartwright.fleet import FleetManager, RobotRecord
+
+
+class CapabilitiesOut(BaseModel):
+    totes: int
+    max_payload_kg: float
+    classes: list[str]
+
+
+class RobotError(BaseModel):
+    type: str
+    level: str
+    description: str | None
+
+
+class RobotOut(BaseModel):
+    serial: str
+    status: str
+    """``idle``, ``working``, ``charging``, ``error`` or ``offline``."""
+    online: bool
+    node: str | None
+    battery: float | None
+    """Charge as a fraction between 0 and 1."""
+    charging: bool
+    driving: bool
+    task_id: str | None
+    order_id: str | None
+    errors: list[RobotError]
+    last_seen_s: float | None
+    capabilities: CapabilitiesOut
+
+
+def robot_view(manager: FleetManager, record: RobotRecord) -> RobotOut:
+    task = manager.task_of(record.serial)
+    state = record.state
+    caps = record.capabilities
+    return RobotOut(
+        serial=record.serial,
+        status=manager.robot_status(record.serial),
+        online=record.online,
+        node=record.node,
+        battery=record.battery,
+        charging=record.charging,
+        driving=record.driving,
+        task_id=task.id if task else None,
+        order_id=state.order_id if state and not record.order_complete else None,
+        errors=[
+            RobotError(
+                type=e.error_type, level=e.error_level.value, description=e.error_description
+            )
+            for e in (state.errors if state else [])
+        ],
+        last_seen_s=record.last_seen_s,
+        capabilities=CapabilitiesOut(
+            totes=caps.totes, max_payload_kg=caps.max_payload_kg, classes=sorted(caps.classes)
+        ),
+    )
