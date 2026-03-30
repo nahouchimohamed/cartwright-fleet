@@ -68,6 +68,29 @@ class StoreConfig(_Section):
     path: str = "cartwright.db"
 
 
+class WmsConfig(_Section):
+    """Where task changes are reported. Without a ``webhook_url`` nothing is sent."""
+
+    webhook_url: str | None = None
+    secret: str | None = None
+    """Signs every delivery. Set it through ``CARTWRIGHT_WMS__SECRET`` rather than a file."""
+    timeout_s: float = Field(5.0, gt=0)
+    max_retries: int = Field(5, ge=0, le=20)
+    base_delay_s: float = Field(1.0, gt=0)
+    max_delay_s: float = Field(60.0, gt=0)
+
+    @model_validator(mode="after")
+    def _usable(self) -> WmsConfig:
+        if self.webhook_url is not None:
+            if not self.webhook_url.startswith(("http://", "https://")):
+                raise ValueError("webhook_url must be an http or https URL")
+            if not self.secret:
+                raise ValueError("webhook_url needs a secret to sign deliveries with")
+        if self.max_delay_s < self.base_delay_s:
+            raise ValueError("max_delay_s must not be below base_delay_s")
+        return self
+
+
 class LogConfig(_Section):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     format: Literal["json", "text"] = "json"
@@ -79,6 +102,7 @@ class Settings(_Section):
     traffic: TrafficConfig = Field(default_factory=TrafficConfig)
     battery: BatteryConfig = Field(default_factory=BatteryConfig)
     store: StoreConfig = Field(default_factory=StoreConfig)
+    wms: WmsConfig = Field(default_factory=WmsConfig)
     log: LogConfig = Field(default_factory=LogConfig)
 
 

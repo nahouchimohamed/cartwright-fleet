@@ -75,3 +75,39 @@ def test_top_level_must_be_a_mapping(tmp_path):
 
 def test_empty_file_means_defaults(tmp_path):
     assert load_settings(write(tmp_path, ""), env={}) == Settings()
+
+
+def test_the_wms_webhook_is_off_by_default():
+    wms = load_settings(env={}).wms
+    assert wms.webhook_url is None and wms.secret is None
+    assert wms.max_retries == 5
+
+
+def test_the_wms_secret_comes_from_the_environment():
+    env = {
+        "CARTWRIGHT_WMS__WEBHOOK_URL": "https://wms.example.com/hooks/cartwright",
+        "CARTWRIGHT_WMS__SECRET": "whsec-1",
+        "CARTWRIGHT_WMS__MAX_RETRIES": "8",
+    }
+    wms = load_settings(env=env).wms
+    assert wms.webhook_url == "https://wms.example.com/hooks/cartwright"
+    assert wms.secret == "whsec-1" and wms.max_retries == 8
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"CARTWRIGHT_WMS__WEBHOOK_URL": "https://wms.example.com/h"}, "needs a secret"),
+        (
+            {"CARTWRIGHT_WMS__WEBHOOK_URL": "ftp://wms/h", "CARTWRIGHT_WMS__SECRET": "s"},
+            "http or https",
+        ),
+        (
+            {"CARTWRIGHT_WMS__BASE_DELAY_S": "30", "CARTWRIGHT_WMS__MAX_DELAY_S": "10"},
+            "must not be below",
+        ),
+    ],
+)
+def test_an_unusable_wms_section_is_refused(env, message):
+    with pytest.raises(ConfigError, match=message):
+        load_settings(env=env)
