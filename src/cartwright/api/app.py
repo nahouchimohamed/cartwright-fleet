@@ -19,6 +19,7 @@ from cartwright.api.errors import install_error_handlers
 from cartwright.api.service import Service, ServiceDep
 from cartwright.fleet import FleetManager
 from cartwright.logging import get_logger, log_context
+from cartwright.metrics import CONTENT_TYPE
 from cartwright.store import SqliteStore
 
 log = get_logger("api")
@@ -74,6 +75,12 @@ def create_app(
         with log_context(request_id=request_id):
             response = await call_next(request)
         response.headers[REQUEST_ID_HEADER] = request_id
+        route = request.scope.get("route")
+        service.metrics.http_requests.inc(
+            method=request.method,
+            route=getattr(route, "path", "unmatched"),
+            status=str(response.status_code),
+        )
         return response
 
     @app.get("/healthz", tags=["health"])
@@ -91,6 +98,10 @@ def create_app(
         if problems:
             body["problems"] = problems
         return JSONResponse(body, status_code=503 if problems else 200)
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics(service: ServiceDep) -> Response:
+        return Response(service.metrics.registry.render(), media_type=CONTENT_TYPE)
 
     app.include_router(auth.router)
     app.include_router(maps.router)

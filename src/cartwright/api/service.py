@@ -20,6 +20,7 @@ from cartwright.api.views import robot_view
 from cartwright.events import Event
 from cartwright.fleet import FleetManager, Outbound
 from cartwright.logging import get_logger
+from cartwright.metrics import FleetMetrics, sync_counter
 from cartwright.store import SqliteStore
 from cartwright.tasks import TaskState
 
@@ -51,6 +52,8 @@ class Service:
         self.links = RobotLinks()
         self.feed = EventFeed()
         manager.bus.subscribe(Event, self.feed.record)
+        self.metrics = FleetMetrics(manager)
+        self._register_link_metrics()
         self.expects_ticks = False
         self.last_tick_at: float | None = None
         self.last_tick_error: str | None = None
@@ -65,6 +68,23 @@ class Service:
         await self.links.send(out)
         await self.feed.flush(self.snapshot)
         return out
+
+    def _register_link_metrics(self) -> None:
+        registry = self.metrics.registry
+        links = registry.gauge("cartwright_robot_links", "Robots with an open WebSocket link.")
+        watchers = registry.gauge(
+            "cartwright_dashboard_clients", "Dashboards watching the live feed."
+        )
+        undelivered = registry.counter(
+            "cartwright_undelivered_messages_total", "Messages for robots that had no link."
+        )
+
+        def collect() -> None:
+            links.set(len(self.links.connected()))
+            watchers.set(self.feed.clients)
+            sync_counter(undelivered, self.links.undelivered)
+
+        registry.on_collect(collect)
 
     def snapshot(self) -> dict[str, Any]:
         """The whole fleet at a glance, as pushed to dashboards after every tick."""
