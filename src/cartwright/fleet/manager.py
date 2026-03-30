@@ -41,6 +41,7 @@ from cartwright.protocol.codec import CodecError, parse_payload
 from cartwright.protocol.enums import (
     ActionStatus,
     BlockingType,
+    ConnectionState,
     InstantActionType,
     NodeActionType,
     Topic,
@@ -475,6 +476,21 @@ class FleetManager:
                 self.registry.apply_state(serial, message, now)
             else:
                 self.registry.apply_connection(serial, message, now)
+
+    def link_state(self, serial: str, *, online: bool, now_s: float | None = None) -> None:
+        """The transport to ``serial`` came up or went down, as with a WebSocket opening or closing.
+
+        A robot whose link drops is offline from now on, not only after the heartbeat timeout.
+        """
+        now = self.now_s if now_s is None else now_s
+        message = Connection(
+            header_id=0,
+            timestamp=format_timestamp(now),
+            manufacturer=self.builder.manufacturer,
+            serial_number=serial,
+            connection_state=ConnectionState.ONLINE if online else ConnectionState.CONNECTIONBROKEN,
+        )
+        self.registry.apply_connection(serial, message, now)
 
     def _reject(self, serial: str, why: str) -> None:
         self.rejected_messages += 1

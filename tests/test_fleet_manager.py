@@ -350,3 +350,16 @@ class TestFaults:
         )
         assert audit.problems == []
         assert all(len(set(frame.values())) == len(frame) for frame in frames)
+
+
+def test_a_robot_whose_link_drops_is_offline_until_it_returns(corridor_wh):
+    fleet, events = make_fleet(
+        corridor_wh, {"amr-1": "x0y0"}, config=settings(fleet={"park_idle": False})
+    )
+    fleet.run(2)
+    assert fleet.manager.robot_status("amr-1") == "idle"
+    fleet.manager.link_state("amr-1", online=False)
+    assert fleet.manager.robot_status("amr-1") == "offline"
+    assert fleet.manager.idle_robots() == []
+    fleet.manager.link_state("amr-1", online=True)
+    assert fleet.manager.robot_status("amr-1") == "idle"

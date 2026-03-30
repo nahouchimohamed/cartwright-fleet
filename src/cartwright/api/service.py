@@ -7,15 +7,21 @@ endpoints are ``async`` and the tick loop is a task on the same loop.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import time
+from collections import Counter
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, Request
 
+from cartwright.api.links import EventFeed, RobotLinks
+from cartwright.api.views import robot_view
+from cartwright.events import Event
 from cartwright.fleet import FleetManager, Outbound
 from cartwright.logging import get_logger
 from cartwright.store import SqliteStore
+from cartwright.tasks import TaskState
 
 if TYPE_CHECKING:
     from cartwright.api.auth import KeyBook
@@ -34,12 +40,17 @@ class Service:
         store: SqliteStore | None = None,
         clock: Callable[[], float] = time.time,
         dev: bool = False,
+        robot_token: str | None = None,
     ) -> None:
         self.manager = manager
         self.store = store
         self.keys: KeyBook | None = None
         self.clock = clock
         self.dev = dev
+        self.robot_token = robot_token
+        self.links = RobotLinks()
+        self.feed = EventFeed()
+        manager.bus.subscribe(Event, self.feed.record)
         self.expects_ticks = False
         self.last_tick_at: float | None = None
         self.last_tick_error: str | None = None
@@ -51,7 +62,29 @@ class Service:
         now = self.clock() if now_s is None else now_s
         out = self.manager.tick(now)
         self.last_tick_at = now
+        await self.links.send(out)
+        await self.feed.flush(self.snapshot)
         return out
+
+    def snapshot(self) -> dict[str, Any]:
+        """The whole fleet at a glance, as pushed to dashboards after every tick."""
+        manager = self.manager
+        counts = Counter(task.state.value for task in manager.tasks())
+        return {
+            "type": "snapshot",
+            "tick": manager.ticks,
+            "now_s": manager.now_s,
+            "robots": [robot_view(manager, r).model_dump() for r in manager.registry.records()],
+            "tasks": {state.value: counts.get(state.value, 0) for state in TaskState},
+        }
+
+    def accepts_robot(self, token: str | None) -> bool:
+        """Whether a robot may open a link with ``token``. Dev mode takes everyone."""
+        if self.dev:
+            return True
+        if not self.robot_token:
+            return False
+        return hmac.compare_digest((token or "").encode(), self.robot_token.encode())
 
     async def run(self) -> None:
         """Tick at the configured rate until cancelled. A failing tick is logged, not fatal."""

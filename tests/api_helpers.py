@@ -34,3 +34,14 @@ def running_api(
     app = create_app(fleet.manager, store=store, **options)
     with TestClient(app) as client:
         yield client, fleet, app.state.service
+
+
+def drain(ws: Any) -> list[dict[str, Any]]:
+    """Everything the server pushed so far, in order. A ping marks the end of the batch."""
+    ws.send_json({"topic": "ping", "type": "ping"})
+    messages = []
+    while True:
+        message = ws.receive_json()
+        if message.get("topic") == "pong" or message.get("type") == "pong":
+            return messages
+        messages.append(message)
