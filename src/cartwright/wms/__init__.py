@@ -1,5 +1,6 @@
 """Integration with the warehouse management system."""
 
+from cartwright.wms.outbox import SqliteOutbox
 from cartwright.wms.webhook import (
     DELIVERY_HEADER,
     EVENT_HEADER,
@@ -27,6 +28,7 @@ __all__ = [
     "MemoryQueue",
     "Outcome",
     "RetryPolicy",
+    "SqliteOutbox",
     "WebhookDispatcher",
     "WebhookSender",
     "sign",

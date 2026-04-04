@@ -15,39 +15,14 @@ from cartwright.wms import (
     Outcome,
     RetryPolicy,
     WebhookDispatcher,
-    WebhookSender,
     sign,
     task_event,
     verify,
 )
 from fleet_helpers import make_fleet, settings
+from wms_helpers import SECRET, URL, Receiver, sender_for
 
-URL = "https://wms.example.com/hooks/cartwright"
-SECRET = "whsec-test"
 NO_PARKING = settings(fleet={"park_idle": False})
-
-
-class Receiver:
-    """A WMS endpoint that answers from a script and remembers every request."""
-
-    def __init__(self, *answers: int | Exception) -> None:
-        self.answers = list(answers)
-        self.requests: list[httpx.Request] = []
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.requests.append(request)
-        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
-        if isinstance(answer, Exception):
-            raise answer
-        return httpx.Response(answer)
-
-    def seen(self) -> list[str]:
-        return [request.headers[DELIVERY_HEADER] for request in self.requests]
-
-
-def sender_for(receiver: Receiver) -> WebhookSender:
-    client = httpx.AsyncClient(transport=httpx.MockTransport(receiver))
-    return WebhookSender(URL, SECRET, client=client)
 
 
 def delivery(task_id: str = "t-00001", number: int = 1, body: bytes = b'{"n":1}') -> Delivery:

@@ -14,13 +14,14 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from cartwright import __version__
-from cartwright.api import auth, maps, robots, tasks, ws
+from cartwright.api import auth, maps, robots, tasks, wms, ws
 from cartwright.api.errors import install_error_handlers
 from cartwright.api.service import Service, ServiceDep
 from cartwright.fleet import FleetManager
 from cartwright.logging import get_logger, log_context
 from cartwright.metrics import CONTENT_TYPE
 from cartwright.store import SqliteStore
+from cartwright.wms import WebhookDispatcher
 
 log = get_logger("api")
 
@@ -35,13 +36,17 @@ def create_app(
     tick_loop: bool = True,
     clock: Callable[[], float] = time.time,
     robot_token: str | None = None,
+    webhooks: WebhookDispatcher | None = None,
 ) -> FastAPI:
     """Build the API around ``manager``.
 
-    With ``tick_loop`` the app ticks the manager at ``fleet.tick_s`` while it runs. Tests and
-    simulations turn that off and call :meth:`Service.step` themselves.
+    With ``tick_loop`` the app ticks the manager at ``fleet.tick_s`` while it runs, and sends
+    the ``webhooks`` queue. Tests and simulations turn that off and call :meth:`Service.step`
+    and :meth:`WebhookDispatcher.run_once` themselves.
     """
-    service = Service(manager, store=store, clock=clock, dev=dev, robot_token=robot_token)
+    service = Service(
+        manager, store=store, clock=clock, dev=dev, robot_token=robot_token, webhooks=webhooks
+    )
     service.expects_ticks = tick_loop
     if store is not None:
         service.keys = auth.KeyBook(store)
@@ -54,14 +59,20 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        runner = asyncio.create_task(service.run()) if tick_loop else None
+        runners = []
+        if tick_loop:
+            runners.append(asyncio.create_task(service.run()))
+            if webhooks is not None:
+                runners.append(asyncio.create_task(webhooks.run()))
         try:
             yield
         finally:
-            if runner is not None:
+            for runner in runners:
                 runner.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await runner
+            if webhooks is not None:
+                await webhooks.sender.aclose()
 
     app = FastAPI(title="Cartwright", version=__version__, lifespan=lifespan)
     app.state.service = service
@@ -107,5 +118,6 @@ def create_app(
     app.include_router(maps.router)
     app.include_router(robots.router)
     app.include_router(tasks.router)
+    app.include_router(wms.router)
     app.include_router(ws.router)
     return app

@@ -39,6 +39,8 @@ DELIVERY_HEADER = "X-Cartwright-Delivery"
 EVENT_HEADER = "X-Cartwright-Event"
 TASK_STATE_CHANGED = "task.state_changed"
 
+PRUNE_EVERY_S = 3600.0
+
 RETRYABLE_STATUSES = frozenset({408, 425, 429})
 """Client errors that say "try again later". Other 4xx answers will not change on a retry."""
 
@@ -121,6 +123,18 @@ class DeliveryQueue(Protocol):
 
     def dead(self) -> list[Delivery]: ...
 
+    def counts(self) -> dict[str, int]:
+        """``pending`` and ``dead``: how many deliveries are waiting and how many gave up."""
+        ...
+
+    def retry(self, delivery_id: int) -> Delivery | None:
+        """Put a dead letter back in line, with its attempts reset. None when there is none."""
+        ...
+
+    def prune(self, delivered_before: float) -> int:
+        """Forget what went through before the given time. Returns how many were dropped."""
+        ...
+
 
 class MemoryQueue:
     """Deliveries kept in memory. They are lost when the process stops."""
@@ -157,6 +171,25 @@ class MemoryQueue:
 
     def dead(self) -> list[Delivery]:
         return list(self._dead)
+
+    def counts(self) -> dict[str, int]:
+        return {"pending": len(self._pending), "dead": len(self._dead)}
+
+    def retry(self, delivery_id: int) -> Delivery | None:
+        for delivery in self._dead:
+            if delivery.id == delivery_id:
+                self._dead.remove(delivery)
+                delivery.dead_at = None
+                delivery.attempts = 0
+                delivery.next_attempt_at = 0.0
+                delivery.last_error = None
+                self._pending.append(delivery)
+                self._pending.sort(key=lambda d: d.id)
+                return delivery
+        return None
+
+    def prune(self, delivered_before: float) -> int:
+        return 0
 
     def __len__(self) -> int:
         return len(self._pending)
@@ -250,6 +283,7 @@ class WebhookDispatcher:
         clock: Callable[[], float] = time.time,
         rng: random.Random | None = None,
         concurrency: int = 8,
+        retention_s: float = 7 * 86400,
     ) -> None:
         self.queue = queue
         self.sender = sender
@@ -257,6 +291,7 @@ class WebhookDispatcher:
         self.clock = clock
         self.rng = rng or random.Random()
         self.concurrency = concurrency
+        self.retention_s = retention_s
         self.delivered = 0
         self.retried = 0
         self.dead = 0
@@ -298,9 +333,14 @@ class WebhookDispatcher:
 
     async def run(self, poll_s: float = 0.5) -> None:
         """Deliver until cancelled. A failure in one pass is logged and the loop goes on."""
+        last_prune = self.clock()
         while True:
             try:
                 await self.run_once()
+                now = self.clock()
+                if now - last_prune >= PRUNE_EVERY_S:
+                    last_prune = now
+                    self.queue.prune(now - self.retention_s)
             except Exception:
                 log.exception("webhook dispatch failed")
             await asyncio.sleep(poll_s)

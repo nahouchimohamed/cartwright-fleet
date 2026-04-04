@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +31,8 @@ if TYPE_CHECKING:
     from cartwright.fleet import FleetManager, RestoreSummary
 
 ORDER_SEQ = "order_seq"
+
+RecordHook = Callable[[Event, "FleetManager"], None]
 
 
 class StoreError(RuntimeError):
@@ -63,6 +65,39 @@ class StoredKey:
     revoked_at: float | None
 
 
+@dataclass(frozen=True, slots=True)
+class StoredDelivery:
+    """A row of the outbox: one message for the WMS and what has happened to it."""
+
+    id: int
+    delivery_id: str
+    task_id: str
+    event: str
+    body: bytes
+    created_at: float
+    attempts: int
+    next_attempt_at: float
+    last_error: str | None
+    delivered_at: float | None
+    dead_at: float | None
+
+
+def _delivery(row: sqlite3.Row) -> StoredDelivery:
+    return StoredDelivery(
+        id=row["id"],
+        delivery_id=row["delivery_id"],
+        task_id=row["task_id"],
+        event=row["event"],
+        body=bytes(row["body"]),
+        created_at=row["created_at"],
+        attempts=row["attempts"],
+        next_attempt_at=row["next_attempt_at"],
+        last_error=row["last_error"],
+        delivered_at=row["delivered_at"],
+        dead_at=row["dead_at"],
+    )
+
+
 class SqliteStore:
     def __init__(
         self, path: str | Path = ":memory:", *, migrations: Sequence[str] = MIGRATIONS
@@ -70,6 +105,7 @@ class SqliteStore:
         self.path = str(path)
         self._lock = threading.RLock()
         self._depth = 0
+        self._hooks: list[RecordHook] = []
         self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
@@ -252,7 +288,96 @@ class SqliteStore:
             )
             return cursor.rowcount == 1
 
+    # -- outbox -------------------------------------------------------------------------------
+
+    def add_outbox(
+        self, *, delivery_id: str, task_id: str, event: str, body: bytes, created_at: float
+    ) -> int:
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT INTO outbox (delivery_id, task_id, event, body, created_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (delivery_id, task_id, event, body, created_at),
+            )
+            assert cursor.lastrowid is not None
+            return cursor.lastrowid
+
+    def due_outbox(self, now_s: float, limit: int = 100) -> list[StoredDelivery]:
+        """The oldest open row of every task, when its next attempt is due."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM outbox o WHERE o.delivered_at IS NULL AND o.dead_at IS NULL"
+                " AND o.next_attempt_at <= ? AND o.id = (SELECT MIN(p.id) FROM outbox p"
+                " WHERE p.task_id = o.task_id AND p.delivered_at IS NULL AND p.dead_at IS NULL)"
+                " ORDER BY o.id LIMIT ?",
+                (now_s, limit),
+            ).fetchall()
+        return [_delivery(row) for row in rows]
+
+    def update_outbox(
+        self,
+        row_id: int,
+        *,
+        attempts: int,
+        next_attempt_at: float,
+        last_error: str | None,
+        delivered_at: float | None,
+        dead_at: float | None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE outbox SET attempts = ?, next_attempt_at = ?, last_error = ?,"
+                " delivered_at = ?, dead_at = ? WHERE id = ?",
+                (attempts, next_attempt_at, last_error, delivered_at, dead_at, row_id),
+            )
+
+    def dead_outbox(self, limit: int = 100) -> list[StoredDelivery]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM outbox WHERE dead_at IS NOT NULL ORDER BY id LIMIT ?", (limit,)
+            ).fetchall()
+        return [_delivery(row) for row in rows]
+
+    def outbox_counts(self) -> dict[str, int]:
+        with self._lock:
+            pending, dead = self._conn.execute(
+                "SELECT (SELECT COUNT(*) FROM outbox"
+                " WHERE delivered_at IS NULL AND dead_at IS NULL),"
+                " (SELECT COUNT(*) FROM outbox WHERE dead_at IS NOT NULL)"
+            ).fetchone()
+        return {"pending": pending, "dead": dead}
+
+    def revive_outbox(self, row_id: int) -> StoredDelivery | None:
+        """Put a dead letter back in line for another round of attempts."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE outbox SET dead_at = NULL, attempts = 0, next_attempt_at = 0,"
+                " last_error = NULL WHERE id = ? AND dead_at IS NOT NULL",
+                (row_id,),
+            )
+            if cursor.rowcount != 1:
+                return None
+            row = self._conn.execute("SELECT * FROM outbox WHERE id = ?", (row_id,)).fetchone()
+        return _delivery(row)
+
+    def prune_outbox(self, delivered_before: float) -> int:
+        """Forget deliveries that went through before the given time."""
+        with self._lock:
+            cursor = self._conn.execute(
+                "DELETE FROM outbox WHERE delivered_at IS NOT NULL AND delivered_at < ?",
+                (delivered_before,),
+            )
+            return cursor.rowcount
+
     # -- wiring -------------------------------------------------------------------------------
+
+    def on_record(self, hook: RecordHook) -> None:
+        """Run ``hook(event, manager)`` for every event, inside the transaction that saves it.
+
+        What the hook writes is committed or rolled back together with the event and the task,
+        which is what makes the outbox safe: a change is never saved without its message.
+        """
+        self._hooks.append(hook)
 
     def attach(self, manager: FleetManager) -> None:
         """Log every event the manager publishes and save tasks whenever their state changes."""
@@ -265,6 +390,8 @@ class SqliteStore:
                     if task is not None:
                         self.save_task(task)
                     self.set_meta(ORDER_SEQ, str(manager.order_seq))
+                for hook in self._hooks:
+                    hook(event, manager)
 
         manager.bus.subscribe(Event, record)
 
