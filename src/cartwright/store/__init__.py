@@ -4,6 +4,7 @@ from cartwright.store.migrations import MIGRATIONS, MigrationError, SchemaTooNew
 from cartwright.store.sqlite import (
     DuplicateExternalRef,
     SqliteStore,
+    StoredDelivery,
     StoredEvent,
     StoredKey,
     StoreError,
@@ -16,6 +17,7 @@ __all__ = [
     "SchemaTooNew",
     "SqliteStore",
     "StoreError",
+    "StoredDelivery",
     "StoredEvent",
     "StoredKey",
     "migrate",

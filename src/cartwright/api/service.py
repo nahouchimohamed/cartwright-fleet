@@ -26,6 +26,7 @@ from cartwright.tasks import TaskState
 
 if TYPE_CHECKING:
     from cartwright.api.auth import KeyBook
+    from cartwright.wms import WebhookDispatcher
 
 log = get_logger("api")
 
@@ -42,6 +43,7 @@ class Service:
         clock: Callable[[], float] = time.time,
         dev: bool = False,
         robot_token: str | None = None,
+        webhooks: WebhookDispatcher | None = None,
     ) -> None:
         self.manager = manager
         self.store = store
@@ -49,11 +51,14 @@ class Service:
         self.clock = clock
         self.dev = dev
         self.robot_token = robot_token
+        self.webhooks = webhooks
         self.links = RobotLinks()
         self.feed = EventFeed()
         manager.bus.subscribe(Event, self.feed.record)
         self.metrics = FleetMetrics(manager)
         self._register_link_metrics()
+        if webhooks is not None:
+            self._register_webhook_metrics(webhooks)
         self.expects_ticks = False
         self.last_tick_at: float | None = None
         self.last_tick_error: str | None = None
@@ -83,6 +88,26 @@ class Service:
             links.set(len(self.links.connected()))
             watchers.set(self.feed.clients)
             sync_counter(undelivered, self.links.undelivered)
+
+        registry.on_collect(collect)
+
+    def _register_webhook_metrics(self, webhooks: WebhookDispatcher) -> None:
+        registry = self.metrics.registry
+        attempts = registry.counter(
+            "cartwright_webhook_attempts_total", "Webhook attempts by outcome.", ["outcome"]
+        )
+        queue = registry.gauge(
+            "cartwright_webhook_queue", "Webhook messages waiting or given up.", ["state"]
+        )
+        for outcome in ("delivered", "retried", "dead"):
+            attempts.touch(outcome=outcome)
+
+        def collect() -> None:
+            sync_counter(attempts, webhooks.delivered, outcome="delivered")
+            sync_counter(attempts, webhooks.retried, outcome="retried")
+            sync_counter(attempts, webhooks.dead, outcome="dead")
+            for state, count in webhooks.queue.counts().items():
+                queue.set(count, state=state)
 
         registry.on_collect(collect)
 

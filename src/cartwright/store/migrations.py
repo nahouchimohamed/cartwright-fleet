@@ -56,6 +56,24 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX api_keys_prefix ON api_keys (prefix);
     """,
+    """
+    CREATE TABLE outbox (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        delivery_id     TEXT NOT NULL UNIQUE,
+        task_id         TEXT NOT NULL,
+        event           TEXT NOT NULL,
+        body            BLOB NOT NULL,
+        created_at      REAL NOT NULL,
+        attempts        INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at REAL NOT NULL DEFAULT 0,
+        last_error      TEXT,
+        delivered_at    REAL,
+        dead_at         REAL
+    );
+    CREATE INDEX outbox_open ON outbox (task_id, id)
+        WHERE delivered_at IS NULL AND dead_at IS NULL;
+    CREATE INDEX outbox_dead ON outbox (id) WHERE dead_at IS NOT NULL;
+    """,
 )
 
 

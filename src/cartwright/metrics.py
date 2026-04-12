@@ -233,6 +233,6 @@ class FleetMetrics:
         sync_counter(self.handler_errors, manager.bus.handler_errors)
 
 
-def sync_counter(counter: Counter, total: float) -> None:
-    """Bring a label-less counter up to a total that something else keeps."""
-    counter.inc(max(total - counter.value(), 0.0))
+def sync_counter(counter: Counter, total: float, **labels: str) -> None:
+    """Bring a counter, or one of its series, up to a total that something else keeps."""
+    counter.inc(max(total - counter.value(**labels), 0.0), **labels)

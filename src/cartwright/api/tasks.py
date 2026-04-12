@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from cartwright.api.auth import DISPATCH, READ
@@ -19,8 +19,11 @@ from cartwright.fleet import (
     UnknownTask,
 )
 from cartwright.tasks import Requirements, Stop, Task, TaskKind, TaskState
+from cartwright.wms.picklist import PickListInvalid, parse_pick_list
 
 router = APIRouter(prefix="/v1/tasks", tags=["tasks"])
+
+MAX_IMPORT_BYTES = 2_000_000
 
 
 class _TaskIn(BaseModel):
@@ -75,6 +78,23 @@ class TaskOut(BaseModel):
 
 class TaskList(BaseModel):
     items: list[TaskOut]
+
+
+class ImportedOrder(BaseModel):
+    order_id: str
+    task_id: str
+
+
+class RejectedOrder(BaseModel):
+    order_id: str
+    reason: str
+
+
+class ImportOut(BaseModel):
+    created: list[ImportedOrder]
+    existing: list[ImportedOrder]
+    """Orders that were imported before, with the same lines; nothing changed for them."""
+    rejected: list[RejectedOrder]
 
 
 def task_view(manager: FleetManager, task: Task) -> TaskOut:
@@ -137,6 +157,47 @@ async def create_task(body: TaskIn, response: Response, service: ServiceDep) -> 
         raise ApiError(422, "task_rejected", str(exc)) from exc
     response.headers["Location"] = f"/v1/tasks/{task.id}"
     return task_view(manager, task)
+
+
+@router.post("/import", response_model=ImportOut, dependencies=[DISPATCH])
+async def import_pick_list(
+    request: Request,
+    response: Response,
+    service: ServiceDep,
+    dropoff: Annotated[str, Query(min_length=1)],
+    priority: Annotated[int, Query(ge=0, le=9)] = 5,
+) -> ImportOut:
+    """Create one pick-assist task per order from a CSV pick list sent as the request body.
+
+    ``priority`` is used for orders that give none. A problem in the file refuses all of it;
+    an order the map cannot serve is reported and the others are still created.
+    """
+    raw = await request.body()
+    if len(raw) > MAX_IMPORT_BYTES:
+        raise ApiError(413, "payload_too_large", f"the pick list is over {MAX_IMPORT_BYTES} bytes")
+    try:
+        tasks = parse_pick_list(raw, dropoff=dropoff, default_priority=priority)
+    except PickListInvalid as exc:
+        problems = [{"line": e.line, "message": e.message} for e in exc.errors]
+        raise ApiError(
+            422, "invalid_pick_list", f"{len(problems)} problem(s) in the pick list", problems
+        ) from exc
+    result = ImportOut(created=[], existing=[], rejected=[])
+    for task in tasks:
+        order_id = task.external_ref or ""
+        try:
+            service.manager.submit(task)
+            result.created.append(ImportedOrder(order_id=order_id, task_id=task.id))
+        except DuplicateTask as exc:
+            if _same_job(exc.existing, task):
+                result.existing.append(ImportedOrder(order_id=order_id, task_id=exc.existing.id))
+            else:
+                reason = "the order id belongs to a different task"
+                result.rejected.append(RejectedOrder(order_id=order_id, reason=reason))
+        except TaskRejected as exc:
+            result.rejected.append(RejectedOrder(order_id=order_id, reason=str(exc)))
+    response.status_code = 201 if result.created else 200
+    return result
 
 
 @router.get("", response_model=TaskList, dependencies=[READ])
