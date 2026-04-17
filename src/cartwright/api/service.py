@@ -54,6 +54,8 @@ class Service:
         self.webhooks = webhooks
         self.links = RobotLinks()
         self.feed = EventFeed()
+        self.step_hooks: list[Callable[[list[Outbound], float], None]] = []
+        """Called after every tick with what the manager sent and the time of the tick."""
         manager.bus.subscribe(Event, self.feed.record)
         self.metrics = FleetMetrics(manager)
         self._register_link_metrics()
@@ -71,6 +73,8 @@ class Service:
         out = self.manager.tick(now)
         self.last_tick_at = now
         await self.links.send(out)
+        for hook in self.step_hooks:
+            hook(out, now)
         await self.feed.flush(self.snapshot)
         return out
 

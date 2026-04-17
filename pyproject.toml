@@ -27,11 +27,17 @@ dev = [
   "ruff>=0.5",
 ]
 
+[project.scripts]
+cartwright = "cartwright.cli:main"
+
 [tool.hatch.version]
 path = "src/cartwright/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cartwright"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"maps" = "cartwright/maps"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

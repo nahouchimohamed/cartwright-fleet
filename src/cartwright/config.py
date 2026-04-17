@@ -33,6 +33,8 @@ class _Section(BaseModel):
 class ServerConfig(_Section):
     host: str = "127.0.0.1"
     port: int = Field(8000, ge=1, le=65535)
+    map: str | None = None
+    """Warehouse map to serve: a file path or the name of a bundled map such as ``demo-dc``."""
 
 
 class FleetConfig(_Section):
