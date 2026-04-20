@@ -64,6 +64,37 @@ class TestCharging:
         assert fleet.manager.tasks() == []
         assert status(fleet) == "idle"
 
+    def test_a_robot_charges_when_queued_work_does_not_fit_its_battery(self):
+        config = settings(battery={"min_task": 0.4})
+        fleet, _ = make_fleet(
+            yard(), {"amr-1": "x7y1"}, config=config, robot_options=low(battery=0.35)
+        )
+        task = fleet.manager.submit(Task.transport("x4y0", "x5y0"))
+        fleet.run_until(charging(fleet), max_ticks=40)
+        assert task.state is TaskState.QUEUED
+        fleet.run_until(lambda: task.state is TaskState.ASSIGNED, max_ticks=300)
+        assert battery(fleet) >= 0.97
+        fleet.run_until(lambda: task.state is TaskState.DONE, max_ticks=100)
+
+    def test_a_robot_between_the_limits_charges_only_while_work_is_waiting(self):
+        config = settings(battery={"min_task": 0.4})
+        fleet, _ = make_fleet(
+            yard(), {"amr-1": "x7y1"}, config=config, robot_options=low(battery=0.35)
+        )
+        fleet.run(20)
+        assert fleet.manager.tasks() == []
+        assert status(fleet) == "idle"
+
+    def test_work_a_full_battery_could_not_do_does_not_send_a_robot_to_charge(self):
+        config = settings(battery={"min_task": 0.4, "drain_per_node": 0.5})
+        fleet, _ = make_fleet(
+            yard(), {"amr-1": "x7y1"}, config=config, robot_options=low(battery=0.35)
+        )
+        task = fleet.manager.submit(Task.transport("x1y0", "x2y0"))
+        fleet.run(30)
+        assert task.state is TaskState.QUEUED
+        assert auto_tasks(fleet, TaskKind.CHARGE) == []
+
     def test_the_status_follows_the_trip(self):
         fleet, events = make_fleet(yard(), {"amr-1": "x5y0"}, robot_options=low())
         fleet.run_until(charging(fleet), max_ticks=40)
