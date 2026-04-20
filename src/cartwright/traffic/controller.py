@@ -317,6 +317,13 @@ class TrafficController:
             self._extend(track)
             rerouted.add(serial)
 
+    def find_bay(self, serial: str) -> list[str] | None:
+        """Path from a robot to the nearest node clear of every route and station, if one is near.
+
+        It is where a robot at rest can go to make room, the same search a detour uses.
+        """
+        return self._plan_side_step(self._track(serial))
+
     def _victim_key(self, serial: str) -> tuple[int, int, str]:
         """Lowest priority first; of equals the robot that has waited less yields."""
         track = self._tracks[serial]
@@ -408,6 +415,13 @@ class TrafficController:
 
     def blocked_by(self, serial: str) -> str | None:
         return self._track(serial).blocked_by
+
+    def waiting_for(self, serial: str) -> str | None:
+        """The node a robot that cannot release a single node ahead is waiting to lock."""
+        track = self._track(serial)
+        if not _stalled(track) or track.held_end + 1 >= len(track.route):
+            return None
+        return track.route[track.held_end + 1]
 
     def wait_ticks(self, serial: str) -> int:
         """Consecutive steps the robot has been unable to release a single node ahead."""

@@ -193,6 +193,27 @@ class TestParking:
         assert nodes_of(fleet) == {"amr-1": "x7y1", "amr-2": "x4y0"}
         assert fleet.manager.tasks() == []
 
+    def test_an_idle_robot_steps_aside_for_one_that_needs_its_dock(self):
+        stations = [Station("standby-1", "standby", "x8y1"), Station("dock-1", "dock", "x4y0")]
+        wh = Warehouse("dock", ["." * 9, "." * 9], stations=stations)
+        fleet, _ = make_fleet(wh, {"amr-1": "x8y1", "amr-2": "x4y0", "amr-3": "x0y0"})
+        task = fleet.manager.submit(Task.transport("x1y0", "dock-1"))
+        audit = OrderAudit()
+        run_audited(fleet, audit, until=lambda: task.state is TaskState.DONE, max_ticks=200)
+        assert audit.problems == []
+        assert task.robot == "amr-3"
+        (trip,) = [t for t in auto_tasks(fleet, TaskKind.PARK) if t.robot == "amr-2"]
+        assert trip.state is TaskState.DONE and trip.stops[0].location not in {"standby-1"}
+        assert nodes_of(fleet)["amr-2"] != "x4y0"
+
+    def test_an_idle_robot_nobody_waits_for_is_left_where_it_is(self):
+        stations = [Station("standby-1", "standby", "x8y1"), Station("dock-1", "dock", "x4y0")]
+        wh = Warehouse("dock", ["." * 9, "." * 9], stations=stations)
+        fleet, _ = make_fleet(wh, {"amr-1": "x8y1", "amr-2": "x4y0"})
+        fleet.run(20)
+        assert nodes_of(fleet) == {"amr-1": "x8y1", "amr-2": "x4y0"}
+        assert fleet.manager.tasks() == []
+
     def test_parking_can_be_switched_off(self):
         config = settings(fleet={"park_idle": False})
         fleet, _ = make_fleet(yard(), {"amr-1": "x4y0"}, config=config)

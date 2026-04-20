@@ -26,6 +26,8 @@ log = get_logger("fleet.policy")
 CHARGE_PRIORITY = 7
 PARK_PRIORITY = 0
 RETRY_AFTER_S = 30.0
+YIELD_AFTER_TICKS = 3
+"""An idle robot makes room once another has waited behind it this many steps."""
 FULL = 0.98
 """A robot that charges because queued work does not fit its battery charges up to this."""
 
@@ -163,6 +165,32 @@ class IdlePolicy:
                 log.info("parking at %s", target)
                 task = Task.park(target, priority=PARK_PRIORITY, auto=True)
                 self.manager.start_task(task, record.serial)
+
+    def make_room(self) -> None:
+        """Move an idle robot off the node another robot is waiting for.
+
+        Parking sends idle robots to standby cells, but when there are none free they stay where
+        they finished, maybe on the dock the next robot has to reach. They step into the nearest
+        free node that no route and no station needs.
+        """
+        manager = self.manager
+        traffic = manager.traffic
+        behind: set[str | None] = set()
+        for serial in traffic.robots():
+            needed = traffic.waiting_for(serial)
+            if needed is not None and traffic.wait_ticks(serial) >= YIELD_AFTER_TICKS:
+                behind.add(traffic.holder(needed))
+        for record in manager.idle_robots():
+            if record.serial not in behind:
+                continue
+            path = traffic.find_bay(record.serial)
+            if path is None:
+                continue
+            with log_context(robot=record.serial):
+                log.info("making room at %s", path[-1])
+                manager.start_task(
+                    Task.park(path[-1], priority=PARK_PRIORITY, auto=True), record.serial
+                )
 
     # -- stations -----------------------------------------------------------------------------
 
