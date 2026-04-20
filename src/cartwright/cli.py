@@ -7,6 +7,7 @@ wrongly.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -22,10 +23,11 @@ from cartwright.logging import configure_logging
 from cartwright.map import MapError, Warehouse
 from cartwright.map.render import render_svg
 from cartwright.server import MapNotFound, build_app, load_map
-from cartwright.sim import SimOptions
+from cartwright.sim import Scenario, SimOptions, run_scenario
 from cartwright.store import SqliteStore
 
 ROBOT_TOKEN_ENV = "CARTWRIGHT_ROBOT_TOKEN"
+STRATEGIES = ("hungarian", "greedy", "auction")
 
 
 class UsageError(Exception):
@@ -69,6 +71,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-picker", action="store_true", help="leave picks waiting for a confirmation"
     )
     sim.set_defaults(handler=cmd_sim)
+
+    bench = commands.add_parser("bench", help="run a simulated workload and print the results")
+    bench.add_argument("--config", metavar="FILE", help="settings file (YAML)")
+    bench.add_argument("--map", metavar="FILE|NAME", default="demo-dc", help="default: demo-dc")
+    bench.add_argument("--robots", type=int, default=6, help="default 6")
+    bench.add_argument("--tasks", type=int, default=60, help="default 60")
+    bench.add_argument("--seed", type=int, default=1)
+    bench.add_argument(
+        "--strategy",
+        choices=(*STRATEGIES, "all"),
+        default="hungarian",
+        help="allocation strategy, or all to compare them",
+    )
+    bench.add_argument("--max-ticks", type=int, default=20_000, help="stop here (default 20000)")
+    bench.set_defaults(handler=cmd_bench)
 
     check = commands.add_parser("map-check", help="validate a warehouse map and describe it")
     check.add_argument("map", metavar="FILE|NAME")
@@ -169,6 +186,39 @@ def cmd_sim(args: argparse.Namespace) -> int:
     )
     app = build_app(settings, wh, dev=True, simulate=options)
     return run_server(app, settings.server.host, settings.server.port)
+
+
+# -- bench ------------------------------------------------------------------------------------
+
+
+def cmd_bench(args: argparse.Namespace) -> int:
+    """Prints the results as JSON. Exits with 1 when a run left work undone."""
+    settings = load_settings(args.config)
+    wh = load_map(args.map)
+    names = STRATEGIES if args.strategy == "all" else (args.strategy,)
+    results = {}
+    for name in names:
+        scenario = Scenario(
+            robots=args.robots,
+            tasks=args.tasks,
+            seed=args.seed,
+            strategy=name,
+            max_ticks=args.max_ticks,
+        )
+        results[name] = run_scenario(wh, scenario, settings)
+    document = (
+        results[names[0]].to_dict()
+        if len(names) == 1
+        else {name: result.to_dict() for name, result in results.items()}
+    )
+    print(json.dumps(document, indent=2))
+    unfinished = [name for name, r in results.items() if r.completed < r.tasks]
+    for name in unfinished:
+        print(
+            f"cartwright: {name} left work undone after {results[name].ticks} ticks",
+            file=sys.stderr,
+        )
+    return 1 if unfinished else 0
 
 
 # -- map-check --------------------------------------------------------------------------------
