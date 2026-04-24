@@ -94,3 +94,72 @@ def test_the_feed_has_what_the_script_reads(served):
     app = (WEB_DIR / "app.js").read_text(encoding="utf-8")
     for state in snapshot["tasks"]:
         assert state in app, f"app.js does not list the task state {state}"
+
+
+def test_every_element_a_script_looks_up_is_in_the_page():
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    present = set(re.findall(r'id="([^"]+)"', html))
+    for script in WEB_DIR.glob("*.js"):
+        wanted = set(re.findall(r'\$\("([\w-]+)"\)', script.read_text(encoding="utf-8")))
+        assert wanted <= present, f"{script.name} looks for {sorted(wanted - present)}"
+
+
+PICKING = {
+    "kind": "PICK_ASSIST",
+    "picks": [{"location": "x3y4", "sku": "SKU-1", "qty": 2}],
+    "dropoff": "dock-1",
+}
+
+
+def test_the_task_list_has_what_the_table_shows(served):
+    client, _, _ = served
+    client.post("/v1/tasks", json={**PICKING, "external_ref": "SO-100", "priority": 7})
+    (task,) = client.get("/v1/tasks?state=QUEUED&limit=200").json()["items"]
+    assert set(task) >= {
+        "id",
+        "kind",
+        "state",
+        "priority",
+        "external_ref",
+        "robot",
+        "stops",
+        "stop_index",
+        "awaiting_pick",
+        "failure_reason",
+        "finished_at_s",
+    }
+    assert task["state"] == "QUEUED" and task["awaiting_pick"] is None
+    script = (WEB_DIR / "tasks.js").read_text(encoding="utf-8")
+    for state in ("IN_PROGRESS", "ASSIGNED", "QUEUED", "DONE", "FAILED", "CANCELLED"):
+        assert state in script
+
+
+def test_the_table_waits_for_the_pick_the_manager_reports(served):
+    client, fleet, _ = served
+    created = client.post("/v1/tasks", json=PICKING).json()
+    fleet.run_until(
+        lambda: client.get(f"/v1/tasks/{created['id']}").json()["awaiting_pick"] is not None,
+        max_ticks=200,
+    )
+    waiting = client.get(f"/v1/tasks/{created['id']}").json()["awaiting_pick"]
+    assert set(waiting) >= {"location", "sku", "qty"}
+    assert client.post(f"/v1/tasks/{created['id']}/confirm").status_code == 200
+    fleet.run_until(
+        lambda: client.get(f"/v1/tasks/{created['id']}").json()["awaiting_pick"] is None,
+        max_ticks=20,
+    )
+
+
+def test_the_buttons_call_endpoints_that_behave_as_the_script_expects(served):
+    client, _, _ = served
+    task = client.post("/v1/tasks", json=PICKING).json()
+    refused = client.post(f"/v1/tasks/{task['id']}/confirm")
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "not_awaiting_confirmation"
+    cancelled = client.post(f"/v1/tasks/{task['id']}/cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["state"] == "CANCELLED"
+    again = client.post(f"/v1/tasks/{task['id']}/cancel")
+    assert again.status_code == 409 and again.json()["error"]["code"] == "task_finished"
+    script = (WEB_DIR / "tasks.js").read_text(encoding="utf-8")
+    assert "/v1/tasks/${encodeURIComponent(task.id)}/${verb}" in script
+    assert '"confirm"' in script and '"cancel"' in script

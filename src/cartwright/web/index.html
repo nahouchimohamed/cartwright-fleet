@@ -34,7 +34,7 @@
 
     <aside class="side">
       <section>
-        <h2>Tasks</h2>
+        <h2>Task states</h2>
         <div id="task-counts" class="counts"></div>
       </section>
       <section>
@@ -51,6 +51,32 @@
         <ol id="events" class="events"></ol>
       </section>
     </aside>
+
+    <section class="tasks-panel" aria-label="Tasks">
+      <div class="tasks-head">
+        <h2>Tasks</h2>
+        <label>Show
+          <select id="task-filter">
+            <option value="open">open</option>
+            <option value="done">done</option>
+            <option value="failed">failed</option>
+            <option value="cancelled">cancelled</option>
+          </select>
+        </label>
+        <label class="check"><input id="task-trips" type="checkbox"> charge and park trips</label>
+        <span id="task-status" class="muted" role="status"></span>
+      </div>
+      <table class="tasks">
+        <thead>
+          <tr>
+            <th>Task</th><th>Kind</th><th>State</th><th class="num">Priority</th>
+            <th>Order</th><th>Robot</th><th>Progress</th><th></th>
+          </tr>
+        </thead>
+        <tbody id="tasks"></tbody>
+      </table>
+      <p id="task-note" class="muted"></p>
+    </section>
   </main>
 
   <dialog id="key-dialog">

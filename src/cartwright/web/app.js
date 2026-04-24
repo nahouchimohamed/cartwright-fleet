@@ -2,6 +2,7 @@
 
 import { ApiError, apiKey, call, eventsUrl, setApiKey } from "./api.js";
 import { MapView, batteryColor } from "./map.js";
+import { TASK_EVENTS, TaskTable } from "./tasks.js";
 
 const MAX_EVENTS = 60;
 const TASK_STATES = ["QUEUED", "ASSIGNED", "IN_PROGRESS", "DONE", "FAILED", "CANCELLED"];
@@ -9,6 +10,13 @@ const TASK_STATES = ["QUEUED", "ASSIGNED", "IN_PROGRESS", "DONE", "FAILED", "CAN
 const $ = (id) => document.getElementById(id);
 const view = new MapView($("map"));
 const state = { robots: [], tasks: {}, tick: 0, selected: null };
+const taskTable = new TaskTable({
+  body: $("tasks"),
+  filter: $("task-filter"),
+  trips: $("task-trips"),
+  status: $("task-status"),
+  note: $("task-note"),
+});
 let socket = null;
 let retryMs = 1000;
 let retryTimer = null;
@@ -153,6 +161,7 @@ function handle(message) {
     renderCounts();
   } else if (message.type === "event") {
     addEvent(message.event);
+    if (TASK_EVENTS.has(message.event.kind)) taskTable.schedule();
   }
 }
 
@@ -163,6 +172,7 @@ function connect() {
   socket.onopen = () => {
     retryMs = 1000;
     setLink("live", "on");
+    taskTable.refresh();
   };
   socket.onmessage = (message) => {
     try {
@@ -190,6 +200,7 @@ $("key-dialog").addEventListener("close", () => {
   if ($("key-dialog").returnValue !== "save") return;
   setApiKey($("key-input").value.trim());
   loadMap();
+  taskTable.refresh();
   if (socket) {
     socket.onclose = null;
     socket.close();
@@ -201,3 +212,6 @@ $("key-dialog").addEventListener("close", () => {
 renderCounts();
 loadMap();
 connect();
+setInterval(() => {
+  if (!document.hidden) taskTable.refresh();
+}, 5000);

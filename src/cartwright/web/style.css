@@ -112,7 +112,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 
 .side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.side h2 {
+.side h2,
+.tasks-head h2 {
   margin: 0 0 8px;
   font-size: 12px;
   text-transform: uppercase;
@@ -141,6 +142,33 @@ table.robots { width: 100%; border-collapse: collapse; }
 .robots td { padding: 5px 6px; border-top: 1px solid var(--line); }
 .robots tr.selected td { background: #eaf0fc; }
 .robots tbody tr { cursor: pointer; }
+
+.tasks-panel { grid-column: 1 / -1; }
+.tasks-head { display: flex; align-items: center; gap: 16px; margin-bottom: 8px; }
+.tasks-head h2 { margin: 0; }
+.tasks-head label { color: var(--muted); font-size: 12px; }
+.tasks-head select { font: inherit; margin-left: 4px; }
+.tasks-head .check input { vertical-align: -2px; }
+
+table.tasks { width: 100%; border-collapse: collapse; }
+.tasks th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 8px 4px;
+}
+.tasks td { padding: 5px 8px; border-top: 1px solid var(--line); }
+.tasks .num { text-align: right; font-variant-numeric: tabular-nums; }
+.tasks .actions { text-align: right; white-space: nowrap; }
+.tasks .actions button { margin-left: 6px; padding: 2px 8px; font-size: 12px; }
+.tasks .act-confirm { border-color: var(--accent); color: var(--accent); }
+.tasks .act-cancel:hover { border-color: var(--bad); color: var(--bad); }
+.state { font-weight: 600; text-transform: lowercase; }
+.state-in_progress, .state-assigned { color: var(--accent); }
+.state-done { color: var(--ok); }
+.state-failed { color: var(--bad); }
+.state-cancelled { color: var(--muted); }
 
 .status { font-weight: 600; }
 .status-working { color: var(--accent); }
