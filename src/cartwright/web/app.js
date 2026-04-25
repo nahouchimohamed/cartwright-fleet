@@ -1,6 +1,7 @@
 // The live dashboard: the map, the robots, the task counts and the event feed.
 
 import { ApiError, apiKey, call, eventsUrl, setApiKey } from "./api.js";
+import { clockLabel, describe } from "./events.js";
 import { MapView, batteryColor } from "./map.js";
 import { TASK_EVENTS, TaskTable } from "./tasks.js";
 
@@ -38,11 +39,6 @@ function notice(text) {
   const box = $("notice");
   box.hidden = !text;
   box.textContent = text || "";
-}
-
-function clockLabel(seconds) {
-  if (seconds > 1e9) return new Date(seconds * 1000).toLocaleTimeString();
-  return `${Math.round(seconds)} s`;
 }
 
 // -- map --------------------------------------------------------------------------------------
@@ -114,31 +110,6 @@ view.onSelect = (serial) => {
 };
 
 // -- events -----------------------------------------------------------------------------------
-
-function describe(event) {
-  switch (event.kind) {
-    case "task_state_changed": {
-      const where = event.robot ? ` on ${event.robot}` : "";
-      return `${event.task_id} ${event.old.toLowerCase()} → ${event.new.toLowerCase()}${where}`;
-    }
-    case "task_priority_changed":
-      return `${event.task_id} priority ${event.old} → ${event.new}`;
-    case "robot_state_changed":
-      return `${event.serial} ${event.old} → ${event.new}`;
-    case "pick_requested":
-      return `${event.robot} waits for ${event.qty} × ${event.sku} at ${event.location}`;
-    case "pick_confirmed":
-      return `${event.robot} pick confirmed at ${event.location}`;
-    case "deadlock_detected":
-      return `deadlock between ${event.robots.join(", ")}`;
-    case "deadlock_resolved":
-      return `${event.victim} stepped aside to ${event.bay} for ${event.partner}`;
-    case "deadlock_unresolved":
-      return `deadlock not resolved: ${event.robots.join(", ")}`;
-    default:
-      return event.kind.replaceAll("_", " ");
-  }
-}
 
 function addEvent(event) {
   const item = element("li", event.kind === "deadlock_unresolved" ? "warn" : "");
