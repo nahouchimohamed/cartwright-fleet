@@ -1,0 +1,146 @@
+"""The dashboard's pure helpers, run with node. Skipped where node is not installed."""
+
+import json
+import shutil
+import subprocess
+import typing
+from dataclasses import fields
+
+import pytest
+
+from cartwright import events
+from cartwright.api.app import WEB_DIR
+
+NODE = shutil.which("node")
+FLAGS = ["--experimental-default-type=module", "--input-type=module"]
+
+pytestmark = pytest.mark.skipif(NODE is None, reason="node is not installed")
+
+
+def run_js(body: str) -> object:
+    """Run ``body`` as a module with the dashboard's modules imported, return what it printed."""
+    imports = "\n".join(
+        f"import * as {name} from {json.dumps((WEB_DIR / f'{name}.js').as_uri())};"
+        for name in ("events", "map", "tasks")
+    )
+    run = f"const out = await (async () => {{ {body} }})();"
+    source = f"{imports}\n{run}\nconsole.log(JSON.stringify(out));"
+    done = subprocess.run(
+        [NODE, *FLAGS, "-e", source],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    if done.returncode != 0 and "bad option" in done.stderr:
+        pytest.skip("this node does not know --experimental-default-type")
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def sample(event_type: type[events.Event]) -> dict[str, object]:
+    """An event of the given class with plausible values, in the form the feed sends."""
+    hints = typing.get_type_hints(event_type)
+    values: dict[str, object] = {}
+    for field in fields(event_type):
+        hint = hints[field.name]
+        if hint is float:
+            values[field.name] = 12.0
+        elif hint is int:
+            values[field.name] = 3
+        elif typing.get_origin(hint) is tuple:
+            values[field.name] = ("amr-01", "amr-02")
+        else:
+            values[field.name] = "amr-07"
+    return events.event_to_dict(event_type(**values))
+
+
+def all_event_types() -> list[type[events.Event]]:
+    return [
+        cls
+        for cls in vars(events).values()
+        if isinstance(cls, type) and issubclass(cls, events.Event) and cls is not events.Event
+    ]
+
+
+@pytest.mark.parametrize("event_type", all_event_types(), ids=lambda cls: cls.__name__)
+def test_every_event_has_its_own_wording(event_type):
+    event = sample(event_type)
+    text = run_js(f"return events.describe({json.dumps(event)});")
+    assert isinstance(text, str) and text
+    assert "undefined" not in text and "[object" not in text
+    assert text != event["kind"].replace("_", " "), f"{event['kind']} has no wording in events.js"
+
+
+def test_a_task_change_names_the_task_the_states_and_the_robot():
+    event = {
+        "kind": "task_state_changed",
+        "at_s": 1.0,
+        "task_id": "t-00007",
+        "old": "ASSIGNED",
+        "new": "IN_PROGRESS",
+        "robot": "amr-03",
+    }
+    text = run_js(f"return events.describe({json.dumps(event)});")
+    assert text == "t-00007 assigned → in_progress on amr-03"
+
+
+def test_an_unknown_event_is_worded_from_its_kind():
+    text = run_js('return events.describe({ kind: "robot_got_lost", at_s: 0 });')
+    assert text == "robot got lost"
+
+
+def test_clock_labels_tell_wall_time_from_simulated_seconds():
+    assert run_js("return events.clockLabel(42.4);") == "42 s"
+    assert "2" in run_js("return events.clockLabel(1.7e9);")
+
+
+def test_nodes_are_parsed_into_columns_and_rows():
+    assert run_js('return map.parseNode("x12y5");') == [12, 5]
+    assert run_js('return [map.parseNode("nowhere"), map.parseNode(null)];') == [None, None]
+
+
+def test_the_battery_colour_warns_below_a_quarter():
+    colours = run_js("return [0.1, 0.4, 0.9].map(map.batteryColor);")
+    assert len(set(colours)) == 3 and colours[0] == "#d94f4f"
+
+
+def task(identifier, state, priority=5, **extra):
+    return {
+        "id": identifier,
+        "state": state,
+        "priority": priority,
+        "kind": "PICK_ASSIST",
+        "stops": [{}, {}],
+        "stop_index": 0,
+        "awaiting_pick": None,
+        "failure_reason": None,
+        "finished_at_s": None,
+        **extra,
+    }
+
+
+def test_open_tasks_come_first_by_state_then_priority_and_finished_ones_newest_first():
+    tasks = [
+        task("t-3", "QUEUED", 5),
+        task("t-9", "DONE", finished_at_s=10.0),
+        task("t-1", "QUEUED", 8),
+        task("t-2", "IN_PROGRESS", 1),
+        task("t-8", "FAILED", finished_at_s=20.0),
+        task("t-4", "ASSIGNED", 5),
+    ]
+    ordered = run_js(f"return tasks.orderTasks({json.dumps(tasks)}).map((t) => t.id);")
+    assert ordered == ["t-2", "t-4", "t-1", "t-3", "t-8", "t-9"]
+
+
+def test_progress_says_what_a_waiting_robot_needs():
+    waiting = task(
+        "t-1", "IN_PROGRESS", awaiting_pick={"location": "x4y9", "sku": "SKU-1", "qty": 3}
+    )
+    assert run_js(f"return tasks.progressLabel({json.dumps(waiting)});") == (
+        "waiting for 3 × SKU-1 at x4y9"
+    )
+    failed = task("t-2", "FAILED", failure_reason="no route")
+    assert run_js(f"return tasks.progressLabel({json.dumps(failed)});") == "no route"
+    moving = task("t-3", "IN_PROGRESS", stop_index=1)
+    assert run_js(f"return tasks.progressLabel({json.dumps(moving)});") == "stop 2 of 2"
