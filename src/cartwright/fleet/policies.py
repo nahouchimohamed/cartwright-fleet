@@ -12,9 +12,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from cartwright.allocation import short_of_battery
 from cartwright.logging import get_logger, log_context
 from cartwright.protocol.enums import ActionStatus, InstantActionType
-from cartwright.tasks import Task
+from cartwright.tasks import Task, TaskState
 
 if TYPE_CHECKING:
     from cartwright.fleet.manager import FleetManager
@@ -25,6 +26,10 @@ log = get_logger("fleet.policy")
 CHARGE_PRIORITY = 7
 PARK_PRIORITY = 0
 RETRY_AFTER_S = 30.0
+YIELD_AFTER_TICKS = 3
+"""An idle robot makes room once another has waited behind it this many steps."""
+FULL = 0.98
+"""A robot that charges because queued work does not fit its battery charges up to this."""
 
 
 @dataclass(slots=True)
@@ -32,6 +37,8 @@ class ChargeSession:
     """A robot that was told to charge, until it has stopped."""
 
     instant_id: str
+    target: float
+    """Charging stops once the battery reaches this level."""
     seen: bool = False
     """The robot has reported ``charging`` at least once."""
     stopping: bool = False
@@ -42,6 +49,8 @@ class IdlePolicy:
         self.manager = manager
         self.sessions: dict[str, ChargeSession] = {}
         self._retry_at: dict[str, float] = {}
+        self._topping_up: set[str] = set()
+        """Robots sent to charge because queued work did not fit their battery."""
 
     def holds(self, serial: str) -> bool:
         """True while ``serial`` is charging and must not be given other work."""
@@ -52,11 +61,11 @@ class IdlePolicy:
     def start_charging(self, serial: str) -> None:
         """Tell a robot standing on a charger to charge."""
         instant_id = self.manager.send_instant(serial, InstantActionType.START_CHARGING)
-        self.sessions[serial] = ChargeSession(instant_id)
+        target = FULL if serial in self._topping_up else self.manager.settings.battery.resume
+        self.sessions[serial] = ChargeSession(instant_id, target)
 
     def supervise_charging(self) -> None:
         """Stop robots that charged enough and forget the ones that have finished."""
-        resume = self.manager.settings.battery.resume
         for serial in sorted(self.sessions):
             record = self.manager.registry.get(serial)
             if record is None or record.state is None:
@@ -64,16 +73,20 @@ class IdlePolicy:
             session = self.sessions[serial]
             with log_context(robot=serial):
                 if self._refused(record, session):
-                    del self.sessions[serial]
+                    self._end(serial)
                     self._retry_at[serial] = self.manager.now_s + RETRY_AFTER_S
                 elif record.charging:
                     session.seen = True
-                    if (record.battery or 0.0) >= resume and not session.stopping:
+                    if (record.battery or 0.0) >= session.target and not session.stopping:
                         session.stopping = True
                         self.manager.send_instant(serial, InstantActionType.STOP_CHARGING)
                         log.info("charged to %.0f%%", (record.battery or 0.0) * 100)
                 elif session.seen:
-                    del self.sessions[serial]
+                    self._end(serial)
+
+    def _end(self, serial: str) -> None:
+        del self.sessions[serial]
+        self._topping_up.discard(serial)
 
     @staticmethod
     def _refused(record: RobotRecord, session: ChargeSession) -> bool:
@@ -85,25 +98,57 @@ class IdlePolicy:
         return False
 
     def send_low_robots_to_charge(self) -> None:
+        """Charge idle robots below ``battery.low``, and those that queued work does not fit.
+
+        A battery between the two limits would otherwise be stuck: not low enough to charge, not
+        full enough for the long pick lists waiting in the queue.
+        """
         battery = self.manager.settings.battery
         chargers = {s.node for s in self.manager.wh.stations_of("charger")}
+        queued: list[Task] | None = None
         for record in self.manager.idle_robots():
             level = record.battery
-            if level is None or level >= battery.low or record.charging:
+            if level is None or record.charging:
                 continue
+            starved = False
+            if level >= battery.low:
+                if level >= FULL:
+                    continue
+                queued = self._waiting_work() if queued is None else queued
+                starved = self._starved(record, queued)
+                if not starved:
+                    continue
             if self._retry_at.get(record.serial, 0.0) > self.manager.now_s:
                 continue
             with log_context(robot=record.serial):
+                if starved:
+                    self._topping_up.add(record.serial)
                 if record.node in chargers:
                     log.info("battery at %.0f%%, charging in place", level * 100)
                     self.start_charging(record.serial)
                     continue
                 charger = self.nearest_free(record, "charger")
                 if charger is None:
+                    self._topping_up.discard(record.serial)
                     continue
                 log.info("battery at %.0f%%, sending to %s", level * 100, charger)
                 task = Task.charge(charger, priority=CHARGE_PRIORITY, auto=True)
                 self.manager.start_task(task, record.serial)
+
+    def _waiting_work(self) -> list[Task]:
+        """The queued tasks the allocator would look at next, in its order."""
+        manager = self.manager
+        if manager.settings.fleet.dispatch != "auto":
+            return []
+        queued = sorted(
+            manager.tasks(TaskState.QUEUED), key=lambda t: (-t.priority, t.created_at_s, t.id)
+        )
+        return queued[: manager.settings.fleet.allocation_window]
+
+    def _starved(self, record: RobotRecord, queued: list[Task]) -> bool:
+        view = record.view()
+        ctx = self.manager.ctx
+        return any(short_of_battery(view, task, ctx, charged=FULL) for task in queued)
 
     # -- parking ------------------------------------------------------------------------------
 
@@ -120,6 +165,32 @@ class IdlePolicy:
                 log.info("parking at %s", target)
                 task = Task.park(target, priority=PARK_PRIORITY, auto=True)
                 self.manager.start_task(task, record.serial)
+
+    def make_room(self) -> None:
+        """Move an idle robot off the node another robot is waiting for.
+
+        Parking sends idle robots to standby cells, but when there are none free they stay where
+        they finished, maybe on the dock the next robot has to reach. They step into the nearest
+        free node that no route and no station needs.
+        """
+        manager = self.manager
+        traffic = manager.traffic
+        behind: set[str | None] = set()
+        for serial in traffic.robots():
+            needed = traffic.waiting_for(serial)
+            if needed is not None and traffic.wait_ticks(serial) >= YIELD_AFTER_TICKS:
+                behind.add(traffic.holder(needed))
+        for record in manager.idle_robots():
+            if record.serial not in behind:
+                continue
+            path = traffic.find_bay(record.serial)
+            if path is None:
+                continue
+            with log_context(robot=record.serial):
+                log.info("making room at %s", path[-1])
+                manager.start_task(
+                    Task.park(path[-1], priority=PARK_PRIORITY, auto=True), record.serial
+                )
 
     # -- stations -----------------------------------------------------------------------------
 

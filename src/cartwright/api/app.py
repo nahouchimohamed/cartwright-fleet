@@ -8,10 +8,12 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from cartwright import __version__
 from cartwright.api import auth, maps, robots, tasks, wms, ws
@@ -26,6 +28,25 @@ from cartwright.wms import WebhookDispatcher
 log = get_logger("api")
 
 REQUEST_ID_HEADER = "X-Request-ID"
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+UI_SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "connect-src 'self' ws: wss:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-cache",
+}
+
+
+class UiFiles(StaticFiles):
+    """The dashboard's static files, sent with headers that keep the page to its own scripts."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers.update(UI_SECURITY_HEADERS)
+        return response
 
 
 def create_app(
@@ -114,10 +135,15 @@ def create_app(
     async def metrics(service: ServiceDep) -> Response:
         return Response(service.metrics.registry.render(), media_type=CONTENT_TYPE)
 
+    @app.get("/", include_in_schema=False)
+    async def root() -> RedirectResponse:
+        return RedirectResponse("/ui/")
+
     app.include_router(auth.router)
     app.include_router(maps.router)
     app.include_router(robots.router)
     app.include_router(tasks.router)
     app.include_router(wms.router)
     app.include_router(ws.router)
+    app.mount("/ui", UiFiles(directory=WEB_DIR, html=True), name="ui")
     return app

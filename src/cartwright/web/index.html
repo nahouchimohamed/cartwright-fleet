@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cartwright</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="bar">
+    <h1>Cartwright</h1>
+    <span id="map-name" class="muted"></span>
+    <span class="spacer"></span>
+    <span id="clock" class="muted">tick 0</span>
+    <span id="link" class="pill pill-off">connecting</span>
+    <button id="key-button" type="button">API key</button>
+  </header>
+
+  <main class="layout">
+    <section class="map-panel" aria-label="Warehouse map">
+      <canvas id="map"></canvas>
+      <ul class="legend">
+        <li><i class="swatch charger"></i>charger</li>
+        <li><i class="swatch standby"></i>standby</li>
+        <li><i class="swatch dock"></i>dock</li>
+        <li><i class="swatch pick-bay"></i>pick bay</li>
+        <li><i class="swatch round working"></i>working</li>
+        <li><i class="swatch round idle"></i>idle</li>
+        <li><i class="swatch round charging"></i>charging</li>
+        <li><i class="swatch round error"></i>error</li>
+      </ul>
+      <p id="notice" class="notice" hidden></p>
+    </section>
+
+    <aside class="side">
+      <section>
+        <h2>Task states</h2>
+        <div id="task-counts" class="counts"></div>
+      </section>
+      <section>
+        <h2>Robots</h2>
+        <table class="robots">
+          <thead>
+            <tr><th>Robot</th><th>Status</th><th>Battery</th><th>Task</th></tr>
+          </thead>
+          <tbody id="robots"></tbody>
+        </table>
+      </section>
+      <section>
+        <h2>Events</h2>
+        <ol id="events" class="events"></ol>
+      </section>
+    </aside>
+
+    <section class="tasks-panel" aria-label="Tasks">
+      <div class="tasks-head">
+        <h2>Tasks</h2>
+        <label>Show
+          <select id="task-filter">
+            <option value="open">open</option>
+            <option value="done">done</option>
+            <option value="failed">failed</option>
+            <option value="cancelled">cancelled</option>
+          </select>
+        </label>
+        <label class="check"><input id="task-trips" type="checkbox"> charge and park trips</label>
+        <span id="task-status" class="muted" role="status"></span>
+      </div>
+      <table class="tasks">
+        <thead>
+          <tr>
+            <th>Task</th><th>Kind</th><th>State</th><th class="num">Priority</th>
+            <th>Order</th><th>Robot</th><th>Progress</th><th></th>
+          </tr>
+        </thead>
+        <tbody id="tasks"></tbody>
+      </table>
+      <p id="task-note" class="muted"></p>
+    </section>
+  </main>
+
+  <dialog id="key-dialog">
+    <form method="dialog">
+      <label for="key-input">API key</label>
+      <input id="key-input" type="password" autocomplete="off" spellcheck="false">
+      <p class="muted">Kept in this browser only. Not needed when the server runs with --dev.</p>
+      <menu>
+        <button value="cancel">Cancel</button>
+        <button id="key-save" value="save">Save</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

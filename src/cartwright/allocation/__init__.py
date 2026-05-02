@@ -8,6 +8,7 @@ from cartwright.allocation.costs import (
     cost_matrix,
     infeasibility,
     pair_cost,
+    short_of_battery,
     task_distance,
 )
 from cartwright.allocation.strategies import (
@@ -36,6 +37,7 @@ __all__ = [
     "mismatch",
     "pair_cost",
     "satisfies",
+    "short_of_battery",
     "strategy_names",
     "task_distance",
 ]

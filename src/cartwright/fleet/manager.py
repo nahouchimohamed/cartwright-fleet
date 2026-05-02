@@ -512,6 +512,7 @@ class FleetManager:
         self._allocate()
         if self.settings.fleet.park_idle:
             self.policy.park_idle_robots()
+        self.policy.make_room()
         self._plan_traffic()
         self._publish_robot_status()
         out, self._out = self._out, []

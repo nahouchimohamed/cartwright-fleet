@@ -7,7 +7,7 @@ robot cannot serve are infeasible and cost ``INFEASIBLE``.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from cartwright.allocation.capabilities import Capabilities, mismatch
 from cartwright.map import Warehouse
@@ -79,6 +79,15 @@ def infeasibility(robot: RobotView, task: Task, ctx: AllocationContext) -> str |
     if robot.battery < needed:
         return f"battery {robot.battery:.2f} is below the {needed:.2f} the task needs"
     return None
+
+
+def short_of_battery(
+    robot: RobotView, task: Task, ctx: AllocationContext, *, charged: float = 1.0
+) -> bool:
+    """True when ``task`` is out of reach only for want of charge: a ``charged`` one would do."""
+    if infeasibility(robot, task, ctx) is None:
+        return False
+    return infeasibility(replace(robot, battery=charged), task, ctx) is None
 
 
 def pair_cost(robot: RobotView, task: Task, ctx: AllocationContext) -> float:
