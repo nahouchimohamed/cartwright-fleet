@@ -24,6 +24,11 @@ Every WebSocket message is one JSON object:
 | `state` | robot → manager | The robot's report. The manager relies on regular states to see that it is alive. |
 | `connection` | robot → manager | `ONLINE`, `OFFLINE` or `CONNECTIONBROKEN`. |
 
+A robot may send `{"topic": "ping"}` and gets `{"topic": "pong", "payload": {}}` back. A ping does
+not count as a sign of life: the manager marks a robot lost when no `state` or `connection`
+message arrived for `fleet.heartbeat_timeout_s`. A message that is not an envelope, or whose topic is
+neither `state` nor `connection`, is answered with `{"topic": "error", "payload": {"message": ...}}`.
+
 Messages that fail to parse, name another serial, or are older than the last state are counted
 (`cartwright_rejected_messages_total`) and dropped. NaN and infinity are not accepted in JSON.
 

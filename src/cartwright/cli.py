@@ -1,4 +1,4 @@
-"""Command line: ``serve``, ``sim``, ``map-check`` and ``keys``.
+"""Command line: ``serve``, ``sim``, ``bench``, ``map-check`` and ``keys``.
 
 Exit codes: 0 done, 1 the work failed (a bad config or map, for example), 2 the command was used
 wrongly.
