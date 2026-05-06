@@ -133,11 +133,17 @@ they reconnect.
 
 ## Delivery to the WMS
 
-Every task change adds a row to the outbox in the same transaction as the task. A worker sends
-rows per task in order, with an `X-Cartwright-Signature` HMAC and a delivery id that stays the
-same across retries, so delivery is at least once. After the configured number of retries with
-exponential backoff and jitter a message is parked as dead; `POST /v1/wms/outbox/{id}/retry`
-(the `id` of a dead letter) puts it back. See [operations](operations.md) for the headers and settings.
+Every state change of a task that came from the WMS (it has an order id) adds a row to the outbox
+in the same transaction as the task. The first `QUEUED` is not sent, because the answer to the
+create call already told the WMS, and neither are the charge and park trips the manager makes for
+itself.
+
+A worker sends the oldest row of every task, so the events of one task arrive in order while
+different tasks do not wait for each other. Each delivery carries an HMAC signature and a delivery
+id that stays the same across retries, so delivery is at least once. After the configured number of
+retries, with exponential backoff and jitter, a message is parked as dead, and a dead letter does
+not hold back later events of its task. `POST /v1/wms/outbox/{id}/retry` (the `id` of a dead
+letter) puts it back. See [operations](operations.md) for the headers and settings.
 
 ## HTTP and WebSocket
 
