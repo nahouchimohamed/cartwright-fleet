@@ -26,3 +26,23 @@ jobs:
           ruff format --check .
       - name: Test
         run: pytest -q
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t cartwright:ci .
+      - name: Start it and call the API
+        run: |
+          docker run -d --name cartwright -p 8000:8000 cartwright:ci serve --dev
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8000/healthz && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8000/healthz
+          curl -fsS http://127.0.0.1:8000/v1/map | grep -q demo-dc
+          curl -fsS -o /dev/null http://127.0.0.1:8000/ui/
+      - name: Show the container log
+        if: failure()
+        run: docker logs cartwright

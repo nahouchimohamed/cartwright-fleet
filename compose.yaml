@@ -1,0 +1,23 @@
+# Cartwright with its database on a named volume.
+#
+#   export CARTWRIGHT_ROBOT_TOKEN="$(openssl rand -hex 24)"
+#   docker compose up --build -d
+#   docker compose run --rm cartwright keys create --name wms --scopes dispatch
+#
+# The WMS settings are passed through when they are set in the shell.
+services:
+  cartwright:
+    build: .
+    image: cartwright:local
+    ports:
+      - "8000:8000"
+    environment:
+      CARTWRIGHT_ROBOT_TOKEN: ${CARTWRIGHT_ROBOT_TOKEN:?set CARTWRIGHT_ROBOT_TOKEN to the token robots connect with}
+      CARTWRIGHT_WMS__WEBHOOK_URL:
+      CARTWRIGHT_WMS__SECRET:
+    volumes:
+      - data:/data
+    restart: unless-stopped
+
+volumes:
+  data:
