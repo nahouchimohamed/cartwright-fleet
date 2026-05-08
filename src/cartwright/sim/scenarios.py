@@ -10,7 +10,6 @@ from cartwright.config import Settings
 from cartwright.events import (
     DeadlockDetected,
     DeadlockResolved,
-    DeadlockUnresolved,
     EventBus,
     TaskStateChanged,
 )
@@ -53,8 +52,11 @@ class RunResult:
     p95_task_ticks: float
     """From submission until the task is done, the 95th percentile of the finished tasks."""
     deadlocks_detected: int
+    """Cycles of robots waiting on each other that traffic control saw."""
     deadlocks_resolved: int
+    """Side-steps made to break such a cycle."""
     deadlocks_unresolved: int
+    """Cycles still standing when the run ended. A cycle that cleared later does not count."""
     robot_utilization: float
     """The share of robot-ticks spent on a task: driving, waiting for a pick or unloading."""
 
@@ -96,14 +98,13 @@ class ScenarioRun:
         )
         self.wh = wh
         self.scenario = scenario
-        self.counts = {"detected": 0, "resolved": 0, "unresolved": 0}
+        self.counts = {"detected": 0, "resolved": 0}
         self._assigned: dict[str, float] = {}
         self._finished: dict[str, float] = {}
         self._busy = 0
         bus = EventBus()
         bus.subscribe(DeadlockDetected, lambda e: self._count("detected"))
         bus.subscribe(DeadlockResolved, lambda e: self._count("resolved"))
-        bus.subscribe(DeadlockUnresolved, lambda e: self._count("unresolved"))
         bus.subscribe(TaskStateChanged, self._on_change)
         self.manager = FleetManager(wh, config, bus=bus)
         self.fleet = SimFleet(self.manager)
@@ -166,7 +167,7 @@ class ScenarioRun:
             p95_task_ticks=percentile(latencies, 95),
             deadlocks_detected=self.counts["detected"],
             deadlocks_resolved=self.counts["resolved"],
-            deadlocks_unresolved=self.counts["unresolved"],
+            deadlocks_unresolved=len(manager.traffic.deadlocks()),
             robot_utilization=round(self._busy / robot_ticks, 3),
         )
 

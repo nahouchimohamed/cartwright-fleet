@@ -62,6 +62,14 @@ class TestScenarioRun:
         assert result.p95_task_ticks <= result.ticks
         assert result.deadlocks_resolved <= result.deadlocks_detected
 
+    @pytest.mark.parametrize("strategy", ["greedy", "auction"])
+    def test_a_cycle_that_cleared_is_not_counted_as_unresolved(self, demo_wh, strategy):
+        # In these runs traffic control met a cycle with no free node to step into, and the
+        # cycle cleared a few ticks later when other robots had moved.
+        result = run_scenario(demo_wh, Scenario(robots=6, tasks=20, seed=1, strategy=strategy))
+        assert result.completed == 20
+        assert result.deadlocks_unresolved == 0
+
     def test_the_same_seed_gives_the_same_numbers(self, demo_wh):
         assert run_scenario(demo_wh, SMALL).to_dict() == run_scenario(demo_wh, SMALL).to_dict()
 
