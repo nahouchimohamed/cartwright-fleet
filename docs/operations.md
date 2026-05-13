@@ -233,10 +233,15 @@ the last tick raised an error.
 Logs go to stderr, one JSON object per line with `ts`, `level`, `logger`, `msg` and, where known,
 `request_id`, `robot` and `task`. `log.format: text` gives a readable line instead.
 
-A robot's `status` is `offline`, `error`, `working`, `charging` or `idle`.
+A robot's `status` is `offline`, `error`, `working`, `charging` or `idle`. For
+`cartwright_deadlocks_total`, `outcome` is `detected` (a cycle of robots waiting on each other),
+`resolved` (a robot stepped aside) or `unresolved` (no robot could step aside when the cycle was
+first seen). An unresolved cycle often clears by itself once other robots move, so look for it
+rising steadily, not for single increments.
 
 Useful to alert on: `cartwright_webhook_queue{state="dead"} > 0`, `cartwright_robots{status="offline"}`
-staying above zero, `cartwright_deadlocks_total{outcome="unresolved"}` increasing, and `/readyz`.
+staying above zero, a steady rise of `cartwright_deadlocks_total{outcome="unresolved"}`, and
+`/readyz`.
 
 ## Data
 
@@ -256,8 +261,9 @@ for good; there is no purge command yet.
 
 `cartwright bench` runs a seeded workload with simulated robots through the same code the server
 uses, one tick at a time, and prints a JSON result: ticks until the last task finished, tasks
-completed and failed, mean wait and 95th percentile task time in ticks, deadlocks detected,
-resolved and unresolved, and robot utilization.
+completed and failed, mean wait until assignment and 95th percentile task time in ticks, deadlocks
+detected and resolved, deadlocks still standing when the run ended, and robot utilization (the
+share of robot-ticks spent on a task).
 
 ```sh
 cartwright bench --strategy all --robots 6 --tasks 60 --seed 1
