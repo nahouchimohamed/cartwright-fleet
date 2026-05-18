@@ -191,6 +191,7 @@ Verify the signature over the raw bytes before parsing the body:
 import hashlib
 import hmac
 
+
 def valid(body: bytes, secret: str, header: str) -> bool:
     expected = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected.encode(), header.encode())
