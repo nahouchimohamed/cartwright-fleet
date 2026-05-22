@@ -1,3 +1,3 @@
 """Cartwright: fleet management for pick-assist warehouse robots."""
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
