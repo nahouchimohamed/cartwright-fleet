@@ -349,14 +349,18 @@ class TrafficController:
 
     @staticmethod
     def _pending_waypoints(track: Track) -> tuple[str, ...]:
-        """Stops the robot still has to reach: those after its position on the route."""
+        """Stops the robot still has to reach: those after its position on the route.
+
+        A route made after the robot passed a stop no longer contains it, so a stop that cannot be
+        found is one that lies behind the robot.
+        """
         pending: list[str] = []
         index = 0
         for waypoint in track.waypoints:
             try:
                 index = track.route.index(waypoint, index)
             except ValueError:
-                break
+                continue
             if index > track.pos:
                 pending.append(waypoint)
         return tuple(pending) or (track.route[-1],)

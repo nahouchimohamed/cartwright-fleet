@@ -119,3 +119,15 @@ def test_stops_already_passed_are_not_visited_again(spurs):
     traffic.set_route("amr-1", [*line(1, 7), "x7y1"])
     traffic.set_route("amr-2", line(7, 1), waypoints=["x7y0", "x1y0"])
     assert first_detour(traffic).via == ("x1y0",)
+
+
+def test_a_stop_behind_the_robot_does_not_hide_the_stops_ahead(spurs):
+    traffic = TrafficController(spurs)
+    traffic.add_robot("amr-1", "x1y0", priority=5)
+    traffic.add_robot("amr-2", "x7y0", priority=1)
+    traffic.set_route("amr-1", [*line(1, 7), "x7y1"])
+    # The route was planned again after the robot visited x8y0, so that stop is not on it.
+    stops = ["x8y0", "x5y1", "x1y0"]
+    itinerary = route_through(spurs, "x7y0", stops[1:])
+    traffic.set_route("amr-2", list(itinerary.nodes), waypoints=stops)
+    assert first_detour(traffic).via == ("x5y1", "x1y0")
