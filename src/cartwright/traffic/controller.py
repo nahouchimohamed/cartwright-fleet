@@ -80,6 +80,20 @@ class StepResult:
     events: tuple[Event, ...] = ()
 
 
+def _waits_on(waits: dict[str, str], start: str, target: str) -> bool:
+    """Whether following who waits for whom from ``start`` leads to ``target``."""
+    seen = {start}
+    node = start
+    while node in waits:
+        node = waits[node]
+        if node == target:
+            return True
+        if node in seen:
+            return False
+        seen.add(node)
+    return False
+
+
 def _stalled(track: Track) -> bool:
     return track.blocked_by is not None and track.held_end == track.pos
 
@@ -217,6 +231,9 @@ class TrafficController:
         """
         before = {serial: track.released for serial, track in self._tracks.items()}
         rerouted: set[str] = set()
+        # Who waits for whom must be current before a detour is allowed to resume.
+        for track in sorted(self._tracks.values(), key=self._contention_key):
+            self._extend(track)
         self._resume_detours(rerouted)
         for track in sorted(self._tracks.values(), key=self._contention_key):
             self._extend(track)
@@ -366,13 +383,16 @@ class TrafficController:
         return tuple(pending) or (track.route[-1],)
 
     def _resume_detours(self, rerouted: set[str]) -> None:
+        waits = self.wait_for_graph()
         for serial in sorted(self._tracks):
             track = self._tracks[serial]
             detour = track.detour
             if detour is None or not track.arrived:
                 continue
             partner = self._tracks.get(detour.partner)
-            ahead = set(partner.route[partner.pos + 1 :]) if partner else set()
+            # A partner that waits, however indirectly, for this robot will not pass while it stays.
+            in_the_way = partner is not None and _waits_on(waits, detour.partner, serial)
+            ahead = set(partner.route[partner.pos + 1 :]) if partner and not in_the_way else set()
             held = {n for n, holder in self.locks.snapshot().items() if holder != serial}
             itinerary = route_through(
                 self.wh, track.node, detour.via or (detour.goal,), occupied=held | ahead
