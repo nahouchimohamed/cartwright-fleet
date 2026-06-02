@@ -348,8 +348,10 @@ class TrafficController:
 
     def _plan_side_step(self, track: Track) -> list[str] | None:
         avoid = set(self._stations)
+        reach = self.lookahead + self.side_step_depth
         for other in self._tracks.values():
-            avoid.update(other.remaining)
+            nodes = other.remaining
+            avoid.update(nodes if other is track else nodes[: reach + 1])
         return find_side_step(
             self.wh,
             track.node,
