@@ -21,7 +21,7 @@ from cartwright.events import DeadlockDetected, DeadlockResolved, DeadlockUnreso
 from cartwright.map import Warehouse
 from cartwright.routing import route_through
 from cartwright.traffic.deadlock import find_cycles
-from cartwright.traffic.locks import LockTable
+from cartwright.traffic.locks import LockTable, ZoneLimit
 from cartwright.traffic.sidestep import find_side_step
 
 
@@ -117,9 +117,13 @@ class TrafficController:
         self.lookahead = lookahead
         self.side_step_depth = side_step_depth
         self.replan_after = replan_after
-        self.locks = LockTable()
-        self._tracks: dict[str, Track] = {}
         self._stations = frozenset(station.node for station in wh.stations.values())
+        self.locks = LockTable(
+            ZoneLimit(zone.name, wh.zone_nodes(zone.name) - self._stations, zone.capacity)
+            for zone in wh.zones
+            if zone.capacity is not None
+        )
+        self._tracks: dict[str, Track] = {}
         self._reported: set[tuple[str, ...]] = set()
         self._unresolved: set[tuple[str, ...]] = set()
 
@@ -130,7 +134,7 @@ class TrafficController:
             raise TrafficError(f"{serial} is already tracked")
         if not self.wh.has_node(node):
             raise TrafficError(f"unknown node {node!r}")
-        if not self.locks.try_lock(serial, node):
+        if not self.locks.force_lock(serial, node):
             raise TrafficError(f"{node} is held by {self.locks.holder(node)}")
         self._tracks[serial] = Track(serial, [node], priority=priority)
 
@@ -281,9 +285,31 @@ class TrafficController:
         while track.held_end < limit:
             node = track.route[track.held_end + 1]
             if not self.locks.try_lock(track.serial, node):
-                track.blocked_by = self.locks.holder(node)
+                track.blocked_by = self._blocker_of(track, node)
                 break
             track.held_end += 1
+
+    def _blocker_of(self, track: Track, node: str) -> str | None:
+        """The robot that keeps ``track`` from locking ``node``.
+
+        That is the holder of the node. When the node is free but its zone is full, it is one of
+        the robots inside: the first that waits for ``track``, since the two would never get
+        past each other, otherwise the one that has waited longest.
+        """
+        holder = self.locks.holder(node)
+        if holder is not None:
+            return holder
+        zone = self.locks.full_zone(track.serial, node)
+        if zone is None:
+            return None
+        waits = self.wait_for_graph()
+        inside = [serial for serial in self.locks.occupants(zone) if serial != track.serial]
+        for serial in inside:
+            if _waits_on(waits, serial, track.serial):
+                return serial
+        return max(
+            inside, key=lambda serial: (self._tracks[serial].wait_ticks, serial), default=None
+        )
 
     # -- deadlock resolution ------------------------------------------------------------------
 
@@ -323,6 +349,8 @@ class TrafficController:
                 continue
             blocker = self._tracks.get(track.blocked_by or "")
             if blocker is None or not blocker.arrived:
+                continue
+            if self.locks.holder(track.route[track.held_end + 1]) != blocker.serial:
                 continue
             held = {n for n, holder in self.locks.snapshot().items() if holder != serial}
             itinerary = route_through(
