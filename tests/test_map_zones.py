@@ -72,3 +72,33 @@ def test_the_capacity_must_be_a_positive_whole_number(capacity):
 def test_malformed_zone_entries_are_reported(entry, message):
     with pytest.raises(MapError, match=message):
         parse_warehouse(definition(zones=[entry]))
+
+
+def test_no_stop_zones_are_read_from_the_map_definition():
+    wh = parse_warehouse(
+        definition(zones=[{"name": "mouth", "rect": [0, 0, 0, 1], "no_stop": True}])
+    )
+    assert wh.zones == (Zone("mouth", (0, 0, 0, 1), None, True),)
+
+
+def test_no_stop_defaults_to_false():
+    wh = parse_warehouse(definition(zones=[{"name": "z", "rect": [0, 0, 1, 0]}]))
+    assert not wh.zones[0].no_stop
+
+
+@pytest.mark.parametrize("value", [1, "yes", None, 0])
+def test_no_stop_must_be_true_or_false(value):
+    entry = {"name": "z", "rect": [0, 0, 1, 0], "no_stop": value}
+    with pytest.raises(MapError, match=r"zones\[0\]\.no_stop"):
+        parse_warehouse(definition(zones=[entry]))
+
+
+def test_no_stop_zones_may_not_share_a_cell():
+    zones = [Zone("a", (0, 0, 1, 0), no_stop=True), Zone("b", (1, 0, 2, 0), no_stop=True)]
+    with pytest.raises(MapError, match="no_stop zones 'a' and 'b' share cell x1y0"):
+        Warehouse("m", ["...."], zones=zones)
+
+
+def test_a_capacity_zone_may_overlap_a_no_stop_zone():
+    zones = [Zone("a", (0, 0, 1, 0), no_stop=True), Zone("b", (1, 0, 2, 0), capacity=2)]
+    assert len(Warehouse("m", ["...."], zones=zones).zones) == 2

@@ -118,6 +118,24 @@ class Warehouse:
                 )
             elif not self._cells_in(zone):
                 errors.append(f"zone {zone.name!r} has no free cell")
+        errors.extend(self._overlap_errors())
+        return errors
+
+    def _overlap_errors(self) -> list[str]:
+        """Each cell is in one ``no_stop`` zone at most, so a zone can always be claimed whole."""
+        errors: list[str] = []
+        owner: dict[str, str] = {}
+        for zone in self.zones:
+            if not zone.no_stop:
+                continue
+            x0, y0, x1, y1 = zone.rect
+            if not (0 <= x0 <= x1 < self.width and 0 <= y0 <= y1 < self.height):
+                continue
+            for node in self._cells_in(zone):
+                other = owner.setdefault(node, zone.name)
+                if other != zone.name:
+                    errors.append(f"no_stop zones {other!r} and {zone.name!r} share cell {node}")
+                    break
         return errors
 
     def _cells_in(self, zone: Zone) -> list[str]:
