@@ -14,7 +14,7 @@ move, so after ``replan_after`` steps it looks for a way around.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from cartwright.events import DeadlockDetected, DeadlockResolved, DeadlockUnresolved, Event
@@ -402,12 +402,26 @@ class TrafficController:
         """
         return self._plan_side_step(self._track(serial))
 
+    def clearing_robots(self, serial: str, idle: Collection[str]) -> tuple[str, ...]:
+        """Robots in ``idle`` that stand between ``serial`` and the nearest bay.
+
+        A robot at rest in a dead end cannot make room while another one at rest blocks the way
+        out. Those on the shortest way to a bay have to step aside first.
+        """
+        path = self._plan_side_step(self._track(serial), through=frozenset(idle))
+        if path is None:
+            return ()
+        holders = (self.locks.holder(node) for node in path[1:-1])
+        return tuple(dict.fromkeys(h for h in holders if h is not None and h != serial))
+
     def _victim_key(self, serial: str) -> tuple[int, int, str]:
         """Lowest priority first; of equals the robot that has waited less yields."""
         track = self._tracks[serial]
         return (self._effective_priority(track), track.wait_ticks, serial)
 
-    def _plan_side_step(self, track: Track) -> list[str] | None:
+    def _plan_side_step(
+        self, track: Track, through: frozenset[str] = frozenset()
+    ) -> list[str] | None:
         avoid = set(self._stations)
         reach = self.lookahead + self.side_step_depth
         for other in self._tracks.values():
@@ -416,7 +430,9 @@ class TrafficController:
         return find_side_step(
             self.wh,
             track.node,
-            usable=lambda node: self.locks.available_to(track.serial, node),
+            usable=lambda node: (
+                self.locks.available_to(track.serial, node) or self.locks.holder(node) in through
+            ),
             avoid=avoid,
             max_depth=self.side_step_depth,
         )

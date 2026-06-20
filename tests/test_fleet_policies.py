@@ -1,5 +1,5 @@
 from cartwright.events import RobotStateChanged
-from cartwright.map import Station, Warehouse
+from cartwright.map import Station, Warehouse, Zone
 from cartwright.protocol.enums import Topic
 from cartwright.sim import SimRobot
 from cartwright.tasks import Task, TaskKind, TaskState
@@ -205,6 +205,20 @@ class TestParking:
         (trip,) = [t for t in auto_tasks(fleet, TaskKind.PARK) if t.robot == "amr-2"]
         assert trip.state is TaskState.DONE and trip.stops[0].location not in {"standby-1"}
         assert nodes_of(fleet)["amr-2"] != "x4y0"
+
+    def test_idle_robots_in_a_dead_end_step_aside_for_each_other(self):
+        grid = ["." * 12, "#" * 5 + "." + "#" * 6]
+        zones = [Zone("pocket", (5, 0, 5, 1), no_stop=True)]
+        wh = Warehouse("pocket", grid, [Station("dock-1", "dock", "x5y1")], zones=zones)
+        fleet, _ = make_fleet(wh, {"amr-1": "x5y1", "amr-2": "x5y0", "amr-3": "x11y0"})
+        task = fleet.manager.submit(Task.transport("x10y0", "dock-1"))
+        audit = OrderAudit()
+        run_audited(fleet, audit, until=lambda: task.state is TaskState.DONE, max_ticks=300)
+        assert audit.problems == []
+        assert task.robot == "amr-3"
+        assert nodes_of(fleet)["amr-3"] == "x5y1"
+        moved = {t.robot for t in auto_tasks(fleet, TaskKind.PARK)}
+        assert moved == {"amr-1", "amr-2"}
 
     def test_an_idle_robot_nobody_waits_for_is_left_where_it_is(self):
         stations = [Station("standby-1", "standby", "x8y1"), Station("dock-1", "dock", "x4y0")]
