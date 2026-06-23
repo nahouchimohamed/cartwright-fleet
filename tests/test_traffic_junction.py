@@ -2,10 +2,18 @@
 
 from itertools import combinations
 
+import pytest
+
 from cartwright.events import DeadlockDetected, DeadlockResolved, DeadlockUnresolved
 from cartwright.routing import astar
 from cartwright.traffic import TrafficController
 from traffic_helpers import trace
+
+
+@pytest.fixture
+def demo_wh(open_demo_wh):
+    """These scenarios send robots at each other, so the aisles are two-way."""
+    return open_demo_wh
 
 
 def build(demo_wh, jobs, priorities=None):

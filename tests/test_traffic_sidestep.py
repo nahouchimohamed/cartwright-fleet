@@ -51,9 +51,9 @@ class TestFindSideStep:
 
 
 @pytest.fixture
-def cross_aisle(demo_wh):
+def cross_aisle(open_demo_wh):
     """Two robots head-on along row 0 of the demo layout, which has side aisles to step into."""
-    traffic = TrafficController(demo_wh)
+    traffic = TrafficController(open_demo_wh)
     traffic.add_robot("amr-1", "x2y0", priority=5)
     traffic.add_robot("amr-2", "x10y0", priority=1)
     traffic.set_route("amr-1", line(2, 10))

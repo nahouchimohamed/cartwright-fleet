@@ -18,5 +18,17 @@ def demo_wh() -> Warehouse:
 
 
 @pytest.fixture(scope="session")
+def open_demo_wh() -> Warehouse:
+    """The demo grid with two-way aisles and no zones, for robots that have to meet head-on."""
+    demo = load_warehouse(MAPS_DIR / "demo-dc.yaml")
+    return Warehouse(
+        demo.name,
+        demo.grid,
+        stations=demo.stations.values(),
+        cell_size_m=demo.cell_size_m,
+    )
+
+
+@pytest.fixture(scope="session")
 def corridor_wh() -> Warehouse:
     return load_warehouse(MAPS_DIR / "corridor.yaml")
