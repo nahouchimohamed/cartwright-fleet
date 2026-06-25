@@ -29,6 +29,7 @@ from cartwright.events import (
 from cartwright.fleet.orders import (
     DEFAULT_MANUFACTURER,
     OrderBuilder,
+    OrderBuildError,
     actions_by_index,
     per_stop_actions,
 )
@@ -128,6 +129,9 @@ class Dispatch:
     done: int = 0
     sent: Order | None = None
     sent_end: int = -1
+    sent_at_s: float = 0.0
+    history: dict[int, Order] = field(default_factory=dict)
+    """The messages sent under ``order_id`` that the robot has not moved past, by update id."""
     accepted: bool = False
     route_changed: bool = False
     announced: set[str] = field(default_factory=set)
@@ -795,18 +799,100 @@ class FleetManager:
             order = self.builder.new_order(
                 serial, dispatch.order_id, dispatch.nodes, end, actions, self.now_s
             )
-        elif end > dispatch.sent_end or dispatch.route_changed:
+            self._send(serial, dispatch, order, end)
+            return
+        reported = self._reported_update(serial, dispatch)
+        overdue = self._overdue(dispatch, reported)
+        if end > dispatch.sent_end or dispatch.route_changed:
             if end < dispatch.sent_end:
                 with log_context(robot=serial):
                     log.error("released base shrank from %d to %d", dispatch.sent_end, end)
                 return
-            order = self.builder.update(dispatch.sent, dispatch.nodes, end, actions, self.now_s)
-        else:
+        elif overdue is None:
             return
+        else:
+            end = dispatch.sent_end
+        previous = dispatch.sent
+        if overdue is not None:
+            previous = self._held_by_robot(serial, dispatch, overdue)
+            if previous is None:
+                return
+            if (
+                previous is dispatch.sent
+                and end == dispatch.sent_end
+                and not dispatch.route_changed
+            ):
+                dispatch.sent_at_s = self.now_s
+                return
+        update_id = dispatch.sent.order_update_id + 1
+        try:
+            order = self.builder.update(
+                previous, dispatch.nodes, end, actions, self.now_s, update_id=update_id
+            )
+        except OrderBuildError as exc:
+            if overdue is None:
+                raise
+            with log_context(robot=serial):
+                log.error("cannot rebuild the order update: %s", exc)
+            return
+        self._send(serial, dispatch, order, end)
+
+    def _send(self, serial: str, dispatch: Dispatch, order: Order, end: int) -> None:
         dispatch.sent = order
         dispatch.sent_end = end
+        dispatch.sent_at_s = self.now_s
         dispatch.route_changed = False
+        dispatch.history[order.order_update_id] = order
         self._out.append(Outbound(serial, Topic.ORDER, order.to_wire()))
+
+    def _reported_update(self, serial: str, dispatch: Dispatch) -> int | None:
+        """The update the robot says it holds: -1 for another order, ``None`` if unknown.
+
+        Updates the robot has moved past are forgotten, as no later update is built on them.
+        """
+        record = self.registry.get(serial)
+        if record is None or not record.online or record.state is None:
+            return None
+        if record.state.order_id != dispatch.order_id:
+            return -1
+        held = record.state.order_update_id
+        for update_id in [known for known in dispatch.history if known < held]:
+            del dispatch.history[update_id]
+        return held
+
+    def _overdue(self, dispatch: Dispatch, reported: int | None) -> int | None:
+        """The update the robot holds when it should hold a later one by now, else ``None``.
+
+        A message can be lost without the manager noticing, and nothing else would be sent
+        while the robot waits at the end of its released base.
+        """
+        if reported is None or dispatch.sent is None:
+            return None
+        if reported >= dispatch.sent.order_update_id:
+            return None
+        if self.now_s - dispatch.sent_at_s < self.settings.fleet.order_resend_s:
+            return None
+        return reported
+
+    def _held_by_robot(self, serial: str, dispatch: Dispatch, reported: int) -> Order | None:
+        """The message the next update is built on when the robot missed some of them.
+
+        A robot that never got the order is given the first message again.
+        """
+        with log_context(robot=serial):
+            log.warning(
+                "order %s update %d is not confirmed, the robot reports update %d",
+                dispatch.order_id,
+                dispatch.sent.order_update_id if dispatch.sent else -1,
+                reported,
+            )
+        if reported >= 0:
+            return dispatch.history.get(reported)
+        first = dispatch.history.get(0)
+        if first is not None:
+            repeat = self.builder.repeat(first, self.now_s)
+            self._out.append(Outbound(serial, Topic.ORDER, repeat.to_wire()))
+        return first
 
     # -- status -------------------------------------------------------------------------------
 

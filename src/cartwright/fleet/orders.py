@@ -119,11 +119,15 @@ class OrderBuilder:
         released_end: int,
         actions: Mapping[int, Sequence[Action]],
         now_s: float,
+        *,
+        update_id: int | None = None,
     ) -> Order:
-        """The next update of ``previous``, starting at its last released node.
+        """An update of ``previous``, starting at its last released node.
 
         ``route`` is the whole route counted from the first node of the original order. Nodes
-        after the old base may differ from what ``previous`` carried.
+        after the old base may differ from what ``previous`` carried. The update id is the next
+        one after ``previous`` unless ``update_id`` says otherwise, which a robot that missed
+        some updates needs: it holds an older one than the last that was sent.
         """
         base = base_end_index(previous)
         if base is None:
@@ -141,7 +145,7 @@ class OrderBuilder:
         return self._build(
             previous.serial_number,
             previous.order_id,
-            previous.order_update_id + 1,
+            previous.order_update_id + 1 if update_id is None else update_id,
             route,
             first_index,
             released_end,
