@@ -48,6 +48,16 @@ def test_releasing_everything_is_allowed(builder):
     assert all(edge.released for edge in order.edges)
 
 
+def test_a_repeat_keeps_the_order_and_takes_a_new_header(builder):
+    order = builder.new_order("amr-1", "ord-1", ROUTE[:4], 1, {}, 5.0)
+    again = builder.repeat(order, 9.0)
+    assert (again.order_id, again.order_update_id) == ("ord-1", 0)
+    assert again.nodes == order.nodes and again.edges == order.edges
+    assert again.header_id == order.header_id + 1
+    assert again.timestamp != order.timestamp
+    assert validate_order(again) == []
+
+
 def test_a_single_node_order_has_no_edges(builder):
     order = builder.new_order("amr-1", "ord-1", ["x3y0"], 0, {}, 0.0)
     assert len(order.nodes) == 1 and order.edges == []

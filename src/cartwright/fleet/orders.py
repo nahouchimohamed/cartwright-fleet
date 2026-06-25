@@ -149,6 +149,18 @@ class OrderBuilder:
             now_s,
         )
 
+    def repeat(self, order: Order, now_s: float) -> Order:
+        """``order`` again under a new header: same ids, nodes and edges.
+
+        A robot that already holds the order ignores it, one that never received it takes it.
+        """
+        return order.model_copy(
+            update={
+                "header_id": self.headers.next(order.serial_number, Topic.ORDER),
+                "timestamp": format_timestamp(now_s),
+            }
+        )
+
     def _build(
         self,
         serial: str,
