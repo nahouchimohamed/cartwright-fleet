@@ -75,6 +75,7 @@ log:
 | `fleet.dispatch` | `auto` | `auto` lets the allocator assign tasks. `claim` leaves it to `POST /v1/robots/{serial}/claim`. |
 | `fleet.allocation_window` | `32` | How many queued tasks the allocator looks at per tick. |
 | `fleet.park_idle` | `true` | Send idle robots to a free standby cell. |
+| `fleet.order_resend_s` | `8.0` | How long a robot may take to report an order or update before it is sent again. |
 | `traffic.lookahead` | `4` | Nodes ahead of a robot that are locked and released (1 to 16). |
 | `traffic.side_step_depth` | `6` | How far from its node a robot may step aside to break a deadlock (1 to 20). |
 | `traffic.replan_after` | `3` | Ticks behind a parked robot before a route around it is looked for. |
