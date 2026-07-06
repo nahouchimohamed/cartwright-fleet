@@ -45,6 +45,19 @@ def test_map_check_describes_the_layout(capsys):
     ]
 
 
+def test_map_check_counts_the_zones(capsys, tmp_path):
+    zoned = tmp_path / "zoned.yaml"
+    zoned.write_text(
+        "name: zoned\ngrid: ['....', '....']\nzones:\n"
+        "  - {name: gate, rect: [1, 0, 2, 1], capacity: 1}\n"
+        "  - {name: bay, rect: [0, 0, 0, 1], no_stop: true}\n",
+        encoding="utf-8",
+    )
+    code, out, _ = run(capsys, "map-check", str(zoned))
+    assert code == 0
+    assert "  zones: 2, 1 with a capacity, 1 no_stop" in out.splitlines()
+
+
 def test_map_check_finds_a_bundled_map_by_name(capsys, monkeypatch):
     monkeypatch.setattr("cartwright.server.BUNDLED_MAPS", (MAPS,))
     code, out, _ = run(capsys, "map-check", "corridor")

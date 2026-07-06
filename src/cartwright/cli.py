@@ -231,12 +231,17 @@ def describe(wh: Warehouse) -> list[str]:
         for kind in ("charger", "standby", "dock", "pick_bay")
         if wh.stations_of(kind)
     )
-    return [
+    lines = [
         f"{wh.name}: {wh.width}x{wh.height} cells of {wh.cell_size_m:g} m",
         f"  {len(wh.nodes)} nodes, {edges} edges, {len(wh.one_way)} one-way rules,"
         f" {len(wh.blocked)} blocked cells",
         f"  stations: {kinds or 'none'}",
     ]
+    if wh.zones:
+        limited = sum(zone.capacity is not None for zone in wh.zones)
+        sealed = sum(zone.no_stop for zone in wh.zones)
+        lines.append(f"  zones: {len(wh.zones)}, {limited} with a capacity, {sealed} no_stop")
+    return lines
 
 
 def cmd_map_check(args: argparse.Namespace) -> int:
