@@ -193,6 +193,47 @@ class Warehouse:
                     frontier.append(other)
         return seen
 
+    def cut_off(self) -> list[str]:
+        """Free cells outside the largest group of cells that can all reach one another.
+
+        A robot may drive into such a cell and never get out, or the cell can never be reached.
+        Blocked cells are not reported.
+        """
+        order: list[str] = []
+        seen: set[str] = set()
+        for start in self.nodes:
+            if start in seen:
+                continue
+            seen.add(start)
+            stack = [(start, iter(self._adjacent[start]))]
+            while stack:
+                node, successors = stack[-1]
+                for other in successors:
+                    if other not in seen:
+                        seen.add(other)
+                        stack.append((other, iter(self._adjacent[other])))
+                        break
+                else:
+                    order.append(node)
+                    stack.pop()
+        largest: list[str] = []
+        assigned: set[str] = set()
+        for start in reversed(order):
+            if start in assigned:
+                continue
+            assigned.add(start)
+            component, frontier = [start], [start]
+            while frontier:
+                for other in self._predecessors[frontier.pop()]:
+                    if other not in assigned:
+                        assigned.add(other)
+                        component.append(other)
+                        frontier.append(other)
+            if len(component) > len(largest):
+                largest = component
+        inside = set(largest)
+        return [node for node in self.nodes if node not in inside and node not in self.blocked]
+
     def has_node(self, node: str) -> bool:
         return node in self._coords
 

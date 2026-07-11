@@ -250,6 +250,10 @@ def cmd_map_check(args: argparse.Namespace) -> int:
     if args.svg:
         Path(args.svg).write_text(render_svg(wh, title=wh.name), encoding="utf-8")
         print(f"  layout written to {args.svg}")
+    cut_off = wh.cut_off()
+    if cut_off:
+        shown = ", ".join(cut_off[:8]) + (", ..." if len(cut_off) > 8 else "")
+        raise MapError([f"{len(cut_off)} cells are cut off from the rest of the map: {shown}"])
     print("ok")
     return 0
 
