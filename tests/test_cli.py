@@ -38,9 +38,10 @@ def test_map_check_describes_the_layout(capsys):
     code, out, _ = run(capsys, "map-check", DEMO)
     assert code == 0
     assert out.splitlines() == [
-        "demo-dc: 26x14 cells of 1 m",
-        "  202 nodes, 486 edges, 2 one-way rules, 0 blocked cells",
+        "demo-dc: 26x15 cells of 1 m",
+        "  214 nodes, 289 edges, 15 one-way rules, 0 blocked cells",
         "  stations: 4 charger, 6 standby, 2 dock, 4 pick_bay",
+        "  zones: 12, 0 with a capacity, 12 no_stop",
         "ok",
     ]
 
@@ -165,7 +166,7 @@ def test_serve_builds_the_app_from_the_flags(capsys, served, tmp_path, monkeypat
     service = app.state.service
     assert service.store.path == str(db) and service.dev is False
     assert service.robot_token == "robot-secret"
-    assert len(service.manager.wh.nodes) == 202
+    assert len(service.manager.wh.nodes) == 214
 
 
 def test_serve_reads_the_map_from_the_settings_file(capsys, served, tmp_path):

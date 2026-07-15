@@ -40,8 +40,11 @@ def test_every_station_is_drawn_with_its_name(demo_wh):
 def test_shelf_runs_are_merged(demo_wh):
     root = ET.fromstring(render_svg(demo_wh))
     rects = root.findall(".//svg:g[@id='shelves']/svg:rect", NS)
-    assert len(rects) == 9 * 6
-    assert all(int(r.attrib["width"]) == 3 * CELL - 2 for r in rects)
+    blocks = [r for r in rects if int(r.attrib["width"]) == 3 * CELL - 2]
+    assert len(blocks) == 9 * 6
+    walls = [r for r in rects if r not in blocks]
+    assert len(walls) == 12  # the runs of wall between the depot pockets
+    assert all(int(r.attrib["y"]) == 14 * CELL + 1 for r in walls)
 
 
 def test_one_way_lanes_get_arrows(demo_wh):

@@ -263,9 +263,9 @@ class TestParking:
         fleet.run(20)
         assert set(nodes_of(fleet).values()) == {"x0y0", "x6y0"}
 
-    def test_the_demo_map_parks_on_the_bottom_row(self, demo_wh):
+    def test_the_demo_map_parks_in_the_depot_pockets(self, demo_wh):
         fleet, _ = make_fleet(demo_wh, {"amr-1": "x0y0", "amr-2": "x4y4"})
         fleet.run_until(
-            lambda: all(n.endswith("y13") for n in nodes_of(fleet).values()), max_ticks=80
+            lambda: all(n.endswith("y14") for n in nodes_of(fleet).values()), max_ticks=80
         )
         assert len(set(nodes_of(fleet).values())) == 2

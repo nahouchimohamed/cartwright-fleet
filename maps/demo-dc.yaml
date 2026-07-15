@@ -1,4 +1,13 @@
-# Distribution center sample: six shelf blocks, four cross aisles and a depot along the bottom.
+# Distribution center sample: six shelf blocks per row on a one-way lane lattice, with a depot
+# of dead-end parking pockets along the bottom.
+#
+# Lanes: columns 0, 4, 8, ... alternate north and south, rows 0, 4, 8, ... alternate east and
+# west, so robots in an aisle never meet head-on. Column 25 is the return lane for the pick bays;
+# at the top it turns west into column 24.
+# Rows 12 and 13 are the depot loop: row 12 runs west, row 13 runs east, and robots cross from
+# one to the other southwards only. Below row 13 sit twelve pockets, one cell deep, for the
+# chargers, standby spots and docks. Each pocket and its mouth form a no_stop zone, so a robot
+# claims the whole entry at once instead of stopping in the mouth and blocking the loop.
 name: demo-dc
 cell_size_m: 1.0
 grid:
@@ -16,24 +25,50 @@ grid:
   - ".###.###.###.###.###.###.."
   - ".........................."
   - ".........................."
-# The two right-hand lanes form a one-way loop: column 24 runs south, column 25 runs north.
+  - "#.#.#.#.##.#.#.#.#.#.##.#."
 one_way:
-  - {rect: [24, 0, 24, 13], direction: S}
+  - {rect: [0, 0, 0, 12], direction: N}
+  - {rect: [4, 0, 4, 12], direction: S}
+  - {rect: [8, 0, 8, 12], direction: N}
+  - {rect: [12, 0, 12, 12], direction: S}
+  - {rect: [16, 0, 16, 12], direction: N}
+  - {rect: [20, 0, 20, 12], direction: S}
+  - {rect: [24, 0, 24, 12], direction: S}
   - {rect: [25, 0, 25, 13], direction: N}
+  - {rect: [0, 0, 24, 0], direction: E}
+  - {rect: [24, 0, 25, 0], direction: W}
+  - {rect: [0, 4, 25, 4], direction: W}
+  - {rect: [0, 8, 25, 8], direction: E}
+  - {rect: [0, 12, 25, 12], direction: W}
+  - {rect: [0, 13, 25, 13], direction: E}
+  - {rect: [0, 12, 24, 13], direction: S}
 stations:
-  - {name: charger-1, kind: charger, at: [1, 13]}
-  - {name: charger-2, kind: charger, at: [3, 13]}
-  - {name: charger-3, kind: charger, at: [5, 13]}
-  - {name: charger-4, kind: charger, at: [7, 13]}
-  - {name: standby-1, kind: standby, at: [10, 13]}
-  - {name: standby-2, kind: standby, at: [12, 13]}
-  - {name: standby-3, kind: standby, at: [14, 13]}
-  - {name: standby-4, kind: standby, at: [16, 13]}
-  - {name: standby-5, kind: standby, at: [18, 13]}
-  - {name: standby-6, kind: standby, at: [20, 13]}
-  - {name: dock-1, kind: dock, at: [23, 13]}
-  - {name: dock-2, kind: dock, at: [25, 13]}
+  - {name: charger-1, kind: charger, at: [1, 14]}
+  - {name: charger-2, kind: charger, at: [3, 14]}
+  - {name: charger-3, kind: charger, at: [5, 14]}
+  - {name: charger-4, kind: charger, at: [7, 14]}
+  - {name: standby-1, kind: standby, at: [10, 14]}
+  - {name: standby-2, kind: standby, at: [12, 14]}
+  - {name: standby-3, kind: standby, at: [14, 14]}
+  - {name: standby-4, kind: standby, at: [16, 14]}
+  - {name: standby-5, kind: standby, at: [18, 14]}
+  - {name: standby-6, kind: standby, at: [20, 14]}
+  - {name: dock-1, kind: dock, at: [23, 14]}
+  - {name: dock-2, kind: dock, at: [25, 14]}
   - {name: pick-1, kind: pick_bay, at: [25, 2]}
   - {name: pick-2, kind: pick_bay, at: [25, 5]}
   - {name: pick-3, kind: pick_bay, at: [25, 8]}
   - {name: pick-4, kind: pick_bay, at: [25, 10]}
+zones:
+  - {name: pocket-x1, rect: [1, 13, 1, 14], no_stop: true}
+  - {name: pocket-x3, rect: [3, 13, 3, 14], no_stop: true}
+  - {name: pocket-x5, rect: [5, 13, 5, 14], no_stop: true}
+  - {name: pocket-x7, rect: [7, 13, 7, 14], no_stop: true}
+  - {name: pocket-x10, rect: [10, 13, 10, 14], no_stop: true}
+  - {name: pocket-x12, rect: [12, 13, 12, 14], no_stop: true}
+  - {name: pocket-x14, rect: [14, 13, 14, 14], no_stop: true}
+  - {name: pocket-x16, rect: [16, 13, 16, 14], no_stop: true}
+  - {name: pocket-x18, rect: [18, 13, 18, 14], no_stop: true}
+  - {name: pocket-x20, rect: [20, 13, 20, 14], no_stop: true}
+  - {name: pocket-x23, rect: [23, 13, 23, 14], no_stop: true}
+  - {name: pocket-x25, rect: [25, 13, 25, 14], no_stop: true}
