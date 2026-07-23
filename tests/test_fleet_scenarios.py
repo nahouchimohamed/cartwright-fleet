@@ -12,7 +12,7 @@ PICK_LISTS = [
     ([("x20y2", "SKU-09", 4), ("x16y2", "SKU-10", 1)], "dock-1"),
     ([("x24y6", "SKU-11", 1), ("x12y10", "SKU-12", 1)], "dock-2"),
 ]
-STANDBY = {"amr-1": "x10y13", "amr-2": "x12y13", "amr-3": "x14y13"}
+STANDBY = {"amr-1": "x10y14", "amr-2": "x12y14", "amr-3": "x14y14"}
 
 
 class Watch:
