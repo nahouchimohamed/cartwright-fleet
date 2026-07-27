@@ -75,8 +75,8 @@ def build_parser() -> argparse.ArgumentParser:
     bench = commands.add_parser("bench", help="run a simulated workload and print the results")
     bench.add_argument("--config", metavar="FILE", help="settings file (YAML)")
     bench.add_argument("--map", metavar="FILE|NAME", default="demo-dc", help="default: demo-dc")
-    bench.add_argument("--robots", type=int, default=6, help="default 6")
-    bench.add_argument("--tasks", type=int, default=60, help="default 60")
+    bench.add_argument("--robots", type=int, default=12, help="default 12")
+    bench.add_argument("--tasks", type=int, default=300, help="default 300")
     bench.add_argument("--seed", type=int, default=1)
     bench.add_argument(
         "--strategy",
