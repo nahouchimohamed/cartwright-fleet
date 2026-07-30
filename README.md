@@ -53,18 +53,18 @@ curl -X POST http://127.0.0.1:8000/v1/tasks \
 
 ## Benchmark
 
-Six simulated robots clear 60 pick-assist tasks on the `demo-dc` map, all released at once. One
-tick is one second of simulated time.
+Twelve simulated robots clear 300 pick-assist tasks on the `demo-dc` map, all released at once.
+One tick is one second of simulated time.
 
 ```sh
-cartwright bench --strategy all --robots 6 --tasks 60 --seed 1
+cartwright bench --strategy all --robots 12 --tasks 300 --seed 1
 ```
 
 | Strategy | Ticks | Mean wait | p95 task | Deadlocks detected / resolved / standing | Utilization |
 | --- | --- | --- | --- | --- | --- |
-| hungarian | 1056 | 337.3 | 937 | 34 / 34 / 0 | 85.7% |
-| greedy | 1072 | 440.5 | 943 | 36 / 36 / 0 | 83.7% |
-| auction | 1033 | 320.3 | 941 | 29 / 29 / 0 | 86.9% |
+| hungarian | 3466 | 1335.6 | 2990 | 0 / 0 / 0 | 81.1% |
+| greedy | 3321 | 1514.6 | 3114 | 1 / 1 / 0 | 84.3% |
+| auction | 3334 | 1339.3 | 3008 | 0 / 0 / 0 | 83.8% |
 
 The run is deterministic: the same arguments give the same numbers. Mean wait is the time from
 submission until a robot is assigned, p95 task is the time until the task is done. This is one
@@ -93,8 +93,9 @@ Python 3.11 or newer.
   and is not safety-certified. It must not be the only thing keeping robots apart from people.
 - Only a subset of VDA 5050 v2.1 is implemented, over WebSocket. MQTT is not implemented.
 - Locks keep robots from colliding, but they do not guarantee that a dense fleet never gridlocks.
-  On the demo map the traffic around the docks can still lock up with more than about eight robots,
-  and a workload of 12 robots and 300 tasks does not finish yet.
+  The demo map parks twelve robots (four chargers, six standby cells, two docks). Robots beyond
+  that wait in the lanes, and runs with more robots than parking can stall: with seed 1, 14 and
+  20 robots did on the demo map. A bigger fleet needs a map with more parking.
 - One instance per database; there is no clustering.
 
 ## License
