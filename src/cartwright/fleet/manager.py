@@ -63,6 +63,8 @@ from cartwright.traffic import TrafficController, TrafficError
 log = get_logger("fleet")
 
 ORPHAN_RETRY_S = 10.0
+PARKING_KINDS = ("charger", "standby", "dock")
+"""Station kinds where a robot can wait or charge off the lanes."""
 
 
 def _task_number(task_id: str) -> int | None:
@@ -183,6 +185,8 @@ class FleetManager:
         self._out: list[Outbound] = []
         self._orphans: dict[str, tuple[str, float]] = {}
         self.policy = IdlePolicy(self)
+        self._parking = sum(len(wh.stations_of(kind)) for kind in PARKING_KINDS)
+        self._robots_seen = 0
 
     # -- tasks --------------------------------------------------------------------------------
 
@@ -510,6 +514,7 @@ class FleetManager:
         for serial in self.registry.sweep(now_s):
             with log_context(robot=serial):
                 log.warning("robot went silent")
+        self._check_parking()
         self._sync_robots()
         self.policy.supervise_charging()
         self.policy.send_low_robots_to_charge()
@@ -521,6 +526,20 @@ class FleetManager:
         self._publish_robot_status()
         out, self._out = self._out, []
         return out
+
+    def _check_parking(self) -> None:
+        """Say so when the fleet grows beyond the cells where robots can wait out of the way."""
+        count = len(self.registry)
+        if count <= self._robots_seen:
+            return
+        self._robots_seen = count
+        if count > self._parking:
+            log.warning(
+                "%d robots but map %s parks %d: the rest wait in the lanes and the fleet can stall",
+                count,
+                self.wh.name,
+                self._parking,
+            )
 
     # -- robot progress -----------------------------------------------------------------------
 
