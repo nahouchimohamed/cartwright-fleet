@@ -180,17 +180,32 @@ class IdlePolicy:
             needed = traffic.waiting_for(serial)
             if needed is not None and traffic.wait_ticks(serial) >= YIELD_AFTER_TICKS:
                 behind.add(traffic.holder(needed))
-        for record in manager.idle_robots():
+        idle = manager.idle_robots()
+        resting = {record.serial for record in idle}
+        helpers: set[str] = set()
+        started: set[str] = set()
+        for record in idle:
             if record.serial not in behind:
                 continue
-            path = traffic.find_bay(record.serial)
-            if path is None:
-                continue
-            with log_context(robot=record.serial):
-                log.info("making room at %s", path[-1])
-                manager.start_task(
-                    Task.park(path[-1], priority=PARK_PRIORITY, auto=True), record.serial
-                )
+            if self._step_aside(record):
+                started.add(record.serial)
+            else:
+                helpers.update(traffic.clearing_robots(record.serial, resting))
+        for record in idle:
+            if record.serial in helpers and record.serial not in started:
+                self._step_aside(record)
+
+    def _step_aside(self, record: RobotRecord) -> bool:
+        """Send an idle robot to the nearest bay. False when there is none within reach."""
+        path = self.manager.traffic.find_bay(record.serial)
+        if path is None:
+            return False
+        with log_context(robot=record.serial):
+            log.info("making room at %s", path[-1])
+            self.manager.start_task(
+                Task.park(path[-1], priority=PARK_PRIORITY, auto=True), record.serial
+            )
+        return True
 
     # -- stations -----------------------------------------------------------------------------
 

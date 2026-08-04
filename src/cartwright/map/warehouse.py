@@ -14,20 +14,15 @@ from typing import Any
 
 import yaml
 
+from cartwright.map.errors import MapError
+from cartwright.map.zones import Zone, parse_zone
+
 SHELF = "#"
 AISLE = "."
 STATION_KINDS = ("charger", "standby", "dock", "pick_bay")
 DIRECTIONS = {"E": (1, 0), "S": (0, 1), "W": (-1, 0), "N": (0, -1)}
 _STEPS = tuple(DIRECTIONS.values())
-_ALLOWED_KEYS = {"name", "cell_size_m", "grid", "stations", "one_way", "blocked"}
-
-
-class MapError(ValueError):
-    """The map definition is invalid. ``errors`` lists every problem found."""
-
-    def __init__(self, errors: list[str]) -> None:
-        super().__init__("; ".join(errors))
-        self.errors = errors
+_ALLOWED_KEYS = {"name", "cell_size_m", "grid", "stations", "one_way", "blocked", "zones"}
 
 
 def node_id(x: int, y: int) -> str:
@@ -66,6 +61,7 @@ class Warehouse:
         cell_size_m: float = 1.0,
         one_way: Iterable[OneWay] = (),
         blocked: Iterable[str] = (),
+        zones: Iterable[Zone] = (),
     ) -> None:
         rows = list(grid)
         _check_grid(rows)
@@ -79,6 +75,7 @@ class Warehouse:
         self._coords = {node_id(x, y): (x, y) for x, y in free}
         self.one_way = tuple(one_way)
         self.blocked = frozenset(blocked)
+        self.zones = tuple(zones)
         errors = self._overlay_errors()
         if errors:
             raise MapError(errors)
@@ -104,7 +101,45 @@ class Warehouse:
                 errors.append(f"one_way[{i}] direction {rule.direction!r} is not one of E, S, W, N")
         for node in sorted(self.blocked - self._coords.keys()):
             errors.append(f"blocked cell {node} is not a free cell")
+        errors.extend(self._zone_errors())
         return errors
+
+    def _zone_errors(self) -> list[str]:
+        errors: list[str] = []
+        seen: set[str] = set()
+        for zone in self.zones:
+            if zone.name in seen:
+                errors.append(f"duplicate zone name {zone.name!r}")
+            seen.add(zone.name)
+            x0, y0, x1, y1 = zone.rect
+            if not (0 <= x0 <= x1 < self.width and 0 <= y0 <= y1 < self.height):
+                errors.append(
+                    f"zone {zone.name!r} rect {list(zone.rect)} is inverted or off the grid"
+                )
+            elif not self._cells_in(zone):
+                errors.append(f"zone {zone.name!r} has no free cell")
+        errors.extend(self._overlap_errors())
+        return errors
+
+    def _overlap_errors(self) -> list[str]:
+        """Each cell is in one ``no_stop`` zone at most, so a zone can always be claimed whole."""
+        errors: list[str] = []
+        owner: dict[str, str] = {}
+        for zone in self.zones:
+            if not zone.no_stop:
+                continue
+            x0, y0, x1, y1 = zone.rect
+            if not (0 <= x0 <= x1 < self.width and 0 <= y0 <= y1 < self.height):
+                continue
+            for node in self._cells_in(zone):
+                other = owner.setdefault(node, zone.name)
+                if other != zone.name:
+                    errors.append(f"no_stop zones {other!r} and {zone.name!r} share cell {node}")
+                    break
+        return errors
+
+    def _cells_in(self, zone: Zone) -> list[str]:
+        return [node for node, (x, y) in self._coords.items() if zone.contains(x, y)]
 
     def _build_successors(self) -> dict[str, tuple[str, ...]]:
         successors: dict[str, tuple[str, ...]] = {}
@@ -160,6 +195,13 @@ class Warehouse:
 
     def has_node(self, node: str) -> bool:
         return node in self._coords
+
+    def zone_nodes(self, name: str) -> frozenset[str]:
+        """Every free cell inside the zone ``name``, stations included."""
+        for zone in self.zones:
+            if zone.name == name:
+                return frozenset(self._cells_in(zone))
+        raise MapError([f"unknown zone {name!r}"])
 
     def coords(self, node: str) -> tuple[int, int]:
         return self._coords[node]
@@ -238,6 +280,7 @@ def parse_warehouse(data: Mapping[str, Any]) -> Warehouse:
         cell_size_m=float(data.get("cell_size_m", 1.0)),
         one_way=[_parse_one_way(entry, i) for i, entry in enumerate(data.get("one_way") or [])],
         blocked=blocked,
+        zones=[parse_zone(entry, i) for i, entry in enumerate(data.get("zones") or [])],
     )
 
 

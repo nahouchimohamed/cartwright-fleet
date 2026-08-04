@@ -14,14 +14,14 @@ move, so after ``replan_after`` steps it looks for a way around.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from cartwright.events import DeadlockDetected, DeadlockResolved, DeadlockUnresolved, Event
 from cartwright.map import Warehouse
 from cartwright.routing import route_through
 from cartwright.traffic.deadlock import find_cycles
-from cartwright.traffic.locks import LockTable
+from cartwright.traffic.locks import LockTable, ZoneLimit
 from cartwright.traffic.sidestep import find_side_step
 
 
@@ -48,6 +48,8 @@ class Track:
     priority: int = 0
     wait_ticks: int = 0
     blocked_by: str | None = None
+    blocked_node: str | None = None
+    """The node that could not be locked, which may lie further along than the next one."""
     detour: Detour | None = None
     waypoints: tuple[str, ...] = ()
     """Nodes the route must visit in order; the last node of the route when empty."""
@@ -117,9 +119,19 @@ class TrafficController:
         self.lookahead = lookahead
         self.side_step_depth = side_step_depth
         self.replan_after = replan_after
-        self.locks = LockTable()
-        self._tracks: dict[str, Track] = {}
         self._stations = frozenset(station.node for station in wh.stations.values())
+        self.locks = LockTable(
+            ZoneLimit(zone.name, wh.zone_nodes(zone.name) - self._stations, zone.capacity)
+            for zone in wh.zones
+            if zone.capacity is not None
+        )
+        self._unit_of = {
+            node: zone.name
+            for zone in wh.zones
+            if zone.no_stop
+            for node in wh.zone_nodes(zone.name)
+        }
+        self._tracks: dict[str, Track] = {}
         self._reported: set[tuple[str, ...]] = set()
         self._unresolved: set[tuple[str, ...]] = set()
 
@@ -130,7 +142,7 @@ class TrafficController:
             raise TrafficError(f"{serial} is already tracked")
         if not self.wh.has_node(node):
             raise TrafficError(f"unknown node {node!r}")
-        if not self.locks.try_lock(serial, node):
+        if not self.locks.force_lock(serial, node):
             raise TrafficError(f"{node} is held by {self.locks.holder(node)}")
         self._tracks[serial] = Track(serial, [node], priority=priority)
 
@@ -277,13 +289,57 @@ class TrafficController:
 
     def _extend(self, track: Track) -> None:
         track.blocked_by = None
+        track.blocked_node = None
         limit = min(len(track.route) - 1, track.pos + self.lookahead)
         while track.held_end < limit:
-            node = track.route[track.held_end + 1]
-            if not self.locks.try_lock(track.serial, node):
-                track.blocked_by = self.locks.holder(node)
+            first = track.held_end + 1
+            last = self._unit_end(track, first)
+            nodes = track.route[first : last + 1]
+            blocked = next(
+                (node for node in nodes if not self.locks.available_to(track.serial, node)), None
+            )
+            if blocked is not None:
+                track.blocked_by = self._blocker_of(track, blocked)
+                track.blocked_node = blocked
                 break
-            track.held_end += 1
+            for node in nodes:
+                self.locks.try_lock(track.serial, node)
+            track.held_end = last
+
+    def _unit_end(self, track: Track, first: int) -> int:
+        """Route index of the last node that has to be taken together with ``first``.
+
+        Nodes of a ``no_stop`` zone are claimed whole: the robot takes the stretch of its route
+        that lies in the zone at once or waits before it. Elsewhere that is the node itself.
+        """
+        zone = self._unit_of.get(track.route[first])
+        last = first
+        if zone is not None:
+            while last + 1 < len(track.route) and self._unit_of.get(track.route[last + 1]) == zone:
+                last += 1
+        return last
+
+    def _blocker_of(self, track: Track, node: str) -> str | None:
+        """The robot that keeps ``track`` from locking ``node``.
+
+        That is the holder of the node. When the node is free but its zone is full, it is one of
+        the robots inside: the first that waits for ``track``, since the two would never get
+        past each other, otherwise the one that has waited longest.
+        """
+        holder = self.locks.holder(node)
+        if holder is not None:
+            return holder
+        zone = self.locks.full_zone(track.serial, node)
+        if zone is None:
+            return None
+        waits = self.wait_for_graph()
+        inside = [serial for serial in self.locks.occupants(zone) if serial != track.serial]
+        for serial in inside:
+            if _waits_on(waits, serial, track.serial):
+                return serial
+        return max(
+            inside, key=lambda serial: (self._tracks[serial].wait_ticks, serial), default=None
+        )
 
     # -- deadlock resolution ------------------------------------------------------------------
 
@@ -324,6 +380,11 @@ class TrafficController:
             blocker = self._tracks.get(track.blocked_by or "")
             if blocker is None or not blocker.arrived:
                 continue
+            if (
+                track.blocked_node is None
+                or self.locks.holder(track.blocked_node) != blocker.serial
+            ):
+                continue
             held = {n for n, holder in self.locks.snapshot().items() if holder != serial}
             itinerary = route_through(
                 self.wh, track.node, self._pending_waypoints(track), occupied=held
@@ -341,12 +402,26 @@ class TrafficController:
         """
         return self._plan_side_step(self._track(serial))
 
+    def clearing_robots(self, serial: str, idle: Collection[str]) -> tuple[str, ...]:
+        """Robots in ``idle`` that stand between ``serial`` and the nearest bay.
+
+        A robot at rest in a dead end cannot make room while another one at rest blocks the way
+        out. Those on the shortest way to a bay have to step aside first.
+        """
+        path = self._plan_side_step(self._track(serial), through=frozenset(idle))
+        if path is None:
+            return ()
+        holders = (self.locks.holder(node) for node in path[1:-1])
+        return tuple(dict.fromkeys(h for h in holders if h is not None and h != serial))
+
     def _victim_key(self, serial: str) -> tuple[int, int, str]:
         """Lowest priority first; of equals the robot that has waited less yields."""
         track = self._tracks[serial]
         return (self._effective_priority(track), track.wait_ticks, serial)
 
-    def _plan_side_step(self, track: Track) -> list[str] | None:
+    def _plan_side_step(
+        self, track: Track, through: frozenset[str] = frozenset()
+    ) -> list[str] | None:
         avoid = set(self._stations)
         reach = self.lookahead + self.side_step_depth
         for other in self._tracks.values():
@@ -355,7 +430,9 @@ class TrafficController:
         return find_side_step(
             self.wh,
             track.node,
-            usable=lambda node: self.locks.available_to(track.serial, node),
+            usable=lambda node: (
+                self.locks.available_to(track.serial, node) or self.locks.holder(node) in through
+            ),
             avoid=avoid,
             max_depth=self.side_step_depth,
         )
@@ -445,9 +522,7 @@ class TrafficController:
     def waiting_for(self, serial: str) -> str | None:
         """The node a robot that cannot release a single node ahead is waiting to lock."""
         track = self._track(serial)
-        if not _stalled(track) or track.held_end + 1 >= len(track.route):
-            return None
-        return track.route[track.held_end + 1]
+        return track.blocked_node if _stalled(track) else None
 
     def wait_ticks(self, serial: str) -> int:
         """Consecutive steps the robot has been unable to release a single node ahead."""
