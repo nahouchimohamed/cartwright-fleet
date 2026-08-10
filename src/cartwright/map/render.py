@@ -70,13 +70,19 @@ def _shelves(wh: Warehouse) -> list[str]:
 
 
 def _lanes(wh: Warehouse) -> list[str]:
-    out = ['<g id="one-way" fill="#c3c8d1">']
+    """One arrow per lane cell, pointing the way of the narrowest rule that covers the cell."""
+    arrows: dict[tuple[int, int], tuple[int, str]] = {}
     for rule in wh.one_way:
         x0, y0, x1, y1 = rule.rect
+        area = (x1 - x0 + 1) * (y1 - y0 + 1)
         for y in range(y0, y1 + 1):
             for x in range(x0, x1 + 1):
-                cx, cy = x * CELL + CELL // 2, y * CELL + CELL // 2
-                out.append(f'<polygon points="{_arrow(cx, cy, rule.direction)}"/>')
+                if (x, y) not in arrows or area < arrows[(x, y)][0]:
+                    arrows[(x, y)] = (area, rule.direction)
+    out = ['<g id="one-way" fill="#c3c8d1">']
+    for (x, y), (_, direction) in sorted(arrows.items(), key=lambda item: item[0][::-1]):
+        cx, cy = x * CELL + CELL // 2, y * CELL + CELL // 2
+        out.append(f'<polygon points="{_arrow(cx, cy, direction)}"/>')
     out.append("</g>")
     return out
 

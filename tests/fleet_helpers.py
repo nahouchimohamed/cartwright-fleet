@@ -52,10 +52,25 @@ def events_of(events: list[Event], kind: type[Event]) -> list[Event]:
     return [event for event in events if isinstance(event, kind)]
 
 
-class OrderAudit:
-    """Checks every order message against the previous one the robot received."""
+def is_repeat(order: Order, previous: Order) -> bool:
+    """Whether ``order`` is ``previous`` sent again, which only differs in its header."""
+    return (
+        order.order_id == previous.order_id
+        and order.order_update_id == previous.order_update_id
+        and order.nodes == previous.nodes
+        and order.edges == previous.edges
+    )
 
-    def __init__(self) -> None:
+
+class OrderAudit:
+    """Checks every order message against the previous one the robot received.
+
+    With ``lossy`` set, messages may have been lost on the way: a robot can then hold any earlier
+    message of the order, so a repeat of one, or an update built on one, is accepted too.
+    """
+
+    def __init__(self, *, lossy: bool = False) -> None:
+        self.lossy = lossy
         self.latest: dict[str, Order] = {}
         self.sent: dict[str, list[Order]] = defaultdict(list)
         self.instants: dict[str, list[str]] = defaultdict(list)
@@ -71,9 +86,15 @@ class OrderAudit:
             order = Order.model_validate(message.payload)
             previous = self.latest.get(message.serial)
             found = validate_order(order, previous)
+            if found and self.lossy and self._held_before(message.serial, order):
+                found = []
             self.problems.extend(f"{message.serial} {order.order_id}: {p}" for p in found)
             self.latest[message.serial] = order
             self.sent[message.serial].append(order)
+
+    def _held_before(self, serial: str, order: Order) -> bool:
+        earlier = [old for old in self.sent[serial] if old.order_id == order.order_id]
+        return any(is_repeat(order, old) or not validate_order(order, old) for old in earlier)
 
 
 def run_audited(

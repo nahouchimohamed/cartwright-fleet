@@ -75,8 +75,8 @@ def build_parser() -> argparse.ArgumentParser:
     bench = commands.add_parser("bench", help="run a simulated workload and print the results")
     bench.add_argument("--config", metavar="FILE", help="settings file (YAML)")
     bench.add_argument("--map", metavar="FILE|NAME", default="demo-dc", help="default: demo-dc")
-    bench.add_argument("--robots", type=int, default=6, help="default 6")
-    bench.add_argument("--tasks", type=int, default=60, help="default 60")
+    bench.add_argument("--robots", type=int, default=12, help="default 12")
+    bench.add_argument("--tasks", type=int, default=300, help="default 300")
     bench.add_argument("--seed", type=int, default=1)
     bench.add_argument(
         "--strategy",
@@ -231,12 +231,17 @@ def describe(wh: Warehouse) -> list[str]:
         for kind in ("charger", "standby", "dock", "pick_bay")
         if wh.stations_of(kind)
     )
-    return [
+    lines = [
         f"{wh.name}: {wh.width}x{wh.height} cells of {wh.cell_size_m:g} m",
         f"  {len(wh.nodes)} nodes, {edges} edges, {len(wh.one_way)} one-way rules,"
         f" {len(wh.blocked)} blocked cells",
         f"  stations: {kinds or 'none'}",
     ]
+    if wh.zones:
+        limited = sum(zone.capacity is not None for zone in wh.zones)
+        sealed = sum(zone.no_stop for zone in wh.zones)
+        lines.append(f"  zones: {len(wh.zones)}, {limited} with a capacity, {sealed} no_stop")
+    return lines
 
 
 def cmd_map_check(args: argparse.Namespace) -> int:
@@ -245,6 +250,10 @@ def cmd_map_check(args: argparse.Namespace) -> int:
     if args.svg:
         Path(args.svg).write_text(render_svg(wh, title=wh.name), encoding="utf-8")
         print(f"  layout written to {args.svg}")
+    cut_off = wh.cut_off()
+    if cut_off:
+        shown = ", ".join(cut_off[:8]) + (", ..." if len(cut_off) > 8 else "")
+        raise MapError([f"{len(cut_off)} cells are cut off from the rest of the map: {shown}"])
     print("ok")
     return 0
 

@@ -45,6 +45,8 @@ class FleetConfig(_Section):
     """``auto`` lets the allocator assign tasks; ``claim`` leaves that to :meth:`claim` calls."""
     allocation_window: int = Field(32, ge=1)
     park_idle: bool = True
+    order_resend_s: float = Field(8.0, gt=0)
+    """Seconds to wait for a robot to report an order before the same order is sent again."""
 
 
 class TrafficConfig(_Section):

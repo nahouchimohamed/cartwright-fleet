@@ -339,7 +339,7 @@ class TestFaults:
             fleet.manager.submit(haul("x16y0", "x12y8")),
             fleet.manager.submit(haul("x0y12", "x20y12")),
         ]
-        audit = OrderAudit()
+        audit = OrderAudit(lossy=True)  # a dropped link swallows messages
         frames = []
         run_audited(
             fleet,

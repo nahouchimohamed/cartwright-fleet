@@ -43,6 +43,12 @@ A route is sent as nodes and edges. Sequence ids run across both (nodes are `2 *
 manager sends an update with the same `orderId`, a higher `orderUpdateId`, and a first node that
 equals the last released node of the previous message.
 
+Every `state` names the `orderId` and `orderUpdateId` the robot holds. When the robot still holds
+an older update `fleet.order_resend_s` after one was sent, the manager takes the message for lost.
+It builds a new update with the next free `orderUpdateId` on the update the robot holds, so the
+update starts at the base the robot knows and may release several nodes at once. A robot that
+holds another order gets the first message again, followed by that update.
+
 Orders are validated before they are sent, and the same checks are available for robots to
 test against:
 
