@@ -8,6 +8,9 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+MAX_PRIORITY = 9
+"""Tasks run at priority 0 to 9, and a higher priority wins a contested lock."""
+
 
 class TaskKind(StrEnum):
     PICK_ASSIST = "PICK_ASSIST"
@@ -83,7 +86,7 @@ class Task(BaseModel):
     id: str = ""
     kind: TaskKind
     stops: list[Stop] = Field(min_length=1)
-    priority: int = Field(default=5, ge=0, le=9)
+    priority: int = Field(default=5, ge=0, le=MAX_PRIORITY)
     external_ref: str | None = None
     requirements: Requirements = Field(default_factory=Requirements)
     state: TaskState = TaskState.QUEUED

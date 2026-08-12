@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from cartwright.events import DeadlockDetected, DeadlockResolved, DeadlockUnresolved, Event
 from cartwright.map import Warehouse
 from cartwright.routing import route_through
+from cartwright.tasks.models import MAX_PRIORITY
 from cartwright.traffic.deadlock import find_cycles
 from cartwright.traffic.locks import LockTable, ZoneLimit
 from cartwright.traffic.sidestep import find_side_step
@@ -108,6 +109,7 @@ class TrafficController:
         lookahead: int = 4,
         side_step_depth: int = 6,
         replan_after: int = 3,
+        aging_ticks: int = 50,
     ) -> None:
         if lookahead < 1:
             raise ValueError("lookahead must be at least 1")
@@ -115,10 +117,13 @@ class TrafficController:
             raise ValueError("side_step_depth must be at least 1")
         if replan_after < 1:
             raise ValueError("replan_after must be at least 1")
+        if aging_ticks < 1:
+            raise ValueError("aging_ticks must be at least 1")
         self.wh = wh
         self.lookahead = lookahead
         self.side_step_depth = side_step_depth
         self.replan_after = replan_after
+        self.aging_ticks = aging_ticks
         self._stations = frozenset(station.node for station in wh.stations.values())
         self.locks = LockTable(
             ZoneLimit(zone.name, wh.zone_nodes(zone.name) - self._stations, zone.capacity)
@@ -285,7 +290,8 @@ class TrafficController:
         return (-self._effective_priority(track), -track.wait_ticks, track.serial)
 
     def _effective_priority(self, track: Track) -> int:
-        return track.priority
+        """The task priority plus one for every ``aging_ticks`` the robot has been held up."""
+        return min(MAX_PRIORITY, track.priority + track.wait_ticks // self.aging_ticks)
 
     def _extend(self, track: Track) -> None:
         track.blocked_by = None

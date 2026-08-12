@@ -53,6 +53,8 @@ class TrafficConfig(_Section):
     lookahead: int = Field(4, ge=1, le=16)
     side_step_depth: int = Field(6, ge=1, le=20)
     replan_after: int = Field(3, ge=1)
+    aging_ticks: int = Field(50, ge=1)
+    """Ticks a robot waits for a lock before its priority rises by one."""
 
 
 class BatteryConfig(_Section):
