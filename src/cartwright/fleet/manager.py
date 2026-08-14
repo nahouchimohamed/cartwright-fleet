@@ -163,6 +163,7 @@ class FleetManager:
             lookahead=config.traffic.lookahead,
             side_step_depth=config.traffic.side_step_depth,
             replan_after=config.traffic.replan_after,
+            aging_ticks=config.traffic.aging_ticks,
         )
         self.strategy = get_strategy(config.fleet.strategy)
         self.ctx = AllocationContext.for_warehouse(

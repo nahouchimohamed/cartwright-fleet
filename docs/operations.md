@@ -79,6 +79,7 @@ log:
 | `traffic.lookahead` | `4` | Nodes ahead of a robot that are locked and released (1 to 16). |
 | `traffic.side_step_depth` | `6` | How far from its node a robot may step aside to break a deadlock (1 to 20). |
 | `traffic.replan_after` | `3` | Ticks behind a parked robot before a route around it is looked for. |
+| `traffic.aging_ticks` | `50` | Ticks a robot waits for a lock before its priority rises by one, up to 9. |
 | `battery.low` | `0.25` | Robots below this charge go to a charger. |
 | `battery.resume` | `0.8` | Charging stops here, unless work is waiting that needs more. Must be above `low`. |
 | `battery.min_task` | `0.2` | Charge a robot must keep in reserve after a task. |
