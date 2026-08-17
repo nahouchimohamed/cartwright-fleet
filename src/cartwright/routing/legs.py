@@ -32,16 +32,18 @@ def route_through(
     *,
     occupied: Collection[str] = (),
     occupied_cost: int = OCCUPIED_COST,
+    blocked: Collection[str] = (),
 ) -> Itinerary | None:
     """Join the cheapest routes ``start -> stops[0] -> stops[1] -> ...``.
 
-    ``stops`` are node ids. Returns ``None`` when any leg is unreachable.
+    ``stops`` are node ids and ``blocked`` nodes cannot be entered. Returns ``None`` when any leg
+    is unreachable.
     """
     nodes = [start]
     indices: list[int] = []
     here = start
     for stop in stops:
-        leg = astar(wh, here, stop, occupied=occupied, occupied_cost=occupied_cost)
+        leg = astar(wh, here, stop, occupied=occupied, occupied_cost=occupied_cost, blocked=blocked)
         if leg is None:
             return None
         nodes.extend(leg[1:])
