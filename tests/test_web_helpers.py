@@ -85,6 +85,24 @@ def test_a_task_change_names_the_task_the_states_and_the_robot():
     assert text == "t-00007 assigned → in_progress on amr-03"
 
 
+def test_a_blockage_says_who_closed_the_node():
+    base = {"kind": "blockage_added", "at_s": 1.0, "node": "x4y2", "expires_s": None}
+    robot = run_js(f"return events.describe({json.dumps({**base, 'source': 'robot:amr-03'})});")
+    assert robot == "x4y2 closed after amr-03 reported an obstacle"
+    operator = run_js(f"return events.describe({json.dumps({**base, 'source': 'api'})});")
+    assert operator == "x4y2 closed by an operator"
+
+
+def test_a_node_opens_again_by_itself_or_by_hand():
+    base = {"kind": "blockage_expired", "at_s": 1.0, "node": "x4y2"}
+    assert run_js(f"return events.describe({json.dumps({**base, 'removed': False})});") == (
+        "x4y2 open again"
+    )
+    assert run_js(f"return events.describe({json.dumps({**base, 'removed': True})});") == (
+        "x4y2 reopened by an operator"
+    )
+
+
 def test_an_unknown_event_is_worded_from_its_kind():
     text = run_js('return events.describe({ kind: "robot_got_lost", at_s: 0 });')
     assert text == "robot got lost"
