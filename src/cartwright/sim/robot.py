@@ -119,6 +119,9 @@ class SimRobot:
         self._errors: list[_TimedError] = []
         self._announced = False
         self._pending: list[Uplink] = []
+        self.obstacles: set[str] = set()
+        """Nodes something lies on. A robot never drives onto one; the hub shares one set."""
+        self._obstructed: str | None = None
         self._stalled_until = 0
         self._offline_until = 0
         self._was_offline = False
@@ -302,6 +305,7 @@ class SimRobot:
         ]
         self._charge()
         self._progress_actions()
+        self._obstructed = None
         moved = False
         if not self.paused and self._blocking_action() is None:
             moved = self._try_move()
@@ -328,6 +332,9 @@ class SimRobot:
             return False
         node, edge = self._nodes[0], self._edges[0]
         if not (node.released and edge.released):
+            return False
+        if node.node_id in self.obstacles:
+            self._obstructed = node.node_id
             return False
         self.battery = max(0.0, self.battery - self.drain_per_node)
         self.node = node.node_id
@@ -425,7 +432,9 @@ class SimRobot:
                 battery_charge=min(max(self.battery * 100.0, 0.0), 100.0),
                 charging=self.charging,
             ),
-            errors=[item.entry for item in self._errors] + self._battery_errors(),
+            errors=[item.entry for item in self._errors]
+            + self._obstacle_errors()
+            + self._battery_errors(),
             safety_state=SafetyState(e_stop=EStop.NONE, field_violation=False),
             agv_position=AgvPosition(
                 position_initialized=True, x=x, y=y, theta=0.0, map_id=self.wh.name
@@ -461,6 +470,21 @@ class SimRobot:
             ],
         )
         self._errors.append(_TimedError(entry, until_tick))
+
+    def _obstacle_errors(self) -> list[ErrorEntry]:
+        """What the robot says while it waits in front of something on the next node."""
+        if self._obstructed is None:
+            return []
+        return [
+            ErrorEntry(
+                error_type="obstacle",
+                error_description=f"something lies on {self._obstructed}",
+                error_level=ErrorLevel.WARNING,
+                error_references=[
+                    ErrorReference(reference_key="nodeId", reference_value=self._obstructed)
+                ],
+            )
+        ]
 
     def _battery_errors(self) -> list[ErrorEntry]:
         if self.battery > 0.0:

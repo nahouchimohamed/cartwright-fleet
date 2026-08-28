@@ -48,6 +48,15 @@ class SimFleet:
             self.manager.register_robot(serial, capabilities)
         return robot
 
+    def place_obstacle(self, node: str) -> None:
+        """Put something on ``node`` that the map does not show."""
+        if not self.manager.wh.has_node(node):
+            raise ValueError(f"unknown node {node!r}")
+        self.hub.place_obstacle(node)
+
+    def clear_obstacle(self, node: str) -> None:
+        self.hub.clear_obstacle(node)
+
     def step(self) -> list[Outbound]:
         self.ticks += 1
         self.now_s = self.ticks * self.tick_s
