@@ -109,25 +109,30 @@ def test_a_robot_that_reports_an_obstacle_closes_the_node_for_everyone(corridor_
     assert fleet.manager.traffic.closed == frozenset({"x3y0"})
 
 
-def test_the_node_stays_closed_while_the_robot_keeps_reporting_it(corridor_wh):
+def test_a_robot_that_meets_the_obstacle_again_closes_the_node_again(corridor_wh):
     fleet, events = make_fleet(corridor_wh, {"amr-1": "x0y0"}, config=QUIET)
     fleet.place_obstacle("x3y0")
-    fleet.manager.submit(Task.transport("x1y0", "x6y0"))
+    task = fleet.manager.submit(Task.transport("x1y0", "x6y0"))
     fleet.run(40)
-    assert fleet.manager.blockages.nodes() == frozenset({"x3y0"})
-    assert len(events_of(events, BlockageAdded)) == 1
-    assert events_of(events, BlockageExpired) == []
+    added = events_of(events, BlockageAdded)
+    expired = events_of(events, BlockageExpired)
+    assert len(added) >= 3
+    assert len(expired) >= len(added) - 1
+    assert {event.node for event in added} == {"x3y0"}
+    assert task.state is TaskState.IN_PROGRESS
+    assert fleet.hub.robot("amr-1").node == "x2y0"
 
 
 def test_the_node_opens_a_little_after_the_obstacle_is_gone(corridor_wh):
     fleet, events = make_fleet(corridor_wh, {"amr-1": "x0y0"}, config=QUIET)
     fleet.place_obstacle("x3y0")
     task = fleet.manager.submit(Task.transport("x1y0", "x6y0"))
-    fleet.run(10)
+    fleet.run_until(lambda: fleet.manager.blockages.nodes(), max_ticks=30)
     fleet.clear_obstacle("x3y0")
     fleet.run_until(lambda: task.state is TaskState.DONE, max_ticks=60)
     fleet.run(10)
     assert fleet.manager.blockages.nodes() == frozenset()
+    assert len(events_of(events, BlockageAdded)) == 1
     [expired] = events_of(events, BlockageExpired)
     assert (expired.node, expired.removed) == ("x3y0", False)
 

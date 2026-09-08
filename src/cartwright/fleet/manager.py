@@ -155,6 +155,8 @@ class Dispatch:
     """Pick actions with a ``confirmPick`` on its way to the robot."""
     confirms: dict[str, str] = field(default_factory=dict)
     """Instant action id to the pick action it confirms, until the robot reports the outcome."""
+    stopping_since_s: float | None = None
+    """Set while the robot is told to drop the order because a closed node lies in its base."""
 
 
 class FleetManager:
@@ -617,10 +619,15 @@ class FleetManager:
             if not self._ensure_tracked(record):
                 continue
             dispatch = self._dispatch.get(record.serial)
-            if dispatch is not None:
-                self._progress(record, dispatch)
-            else:
+            if dispatch is None:
                 self._clear_orphan(record)
+                continue
+            self._progress(record, dispatch)
+            if (
+                self._dispatch.get(record.serial) is dispatch
+                and dispatch.stopping_since_s is not None
+            ):
+                self._replace_order(record, dispatch)
 
     def _clear_orphan(self, record: RobotRecord) -> None:
         """Cancel an order the robot still carries but this manager knows nothing about.
@@ -858,11 +865,76 @@ class FleetManager:
         for event in result.events:
             self.bus.publish(event)
         rerouted = set(result.rerouted)
+        self._stop_stranded(result.stranded)
         for serial in sorted(self._dispatch):
             dispatch = self._dispatch[serial]
             if serial in rerouted:
                 self._adopt_route(serial, dispatch, before[serial])
-            self._emit_order(serial, dispatch)
+            if dispatch.stopping_since_s is None:
+                self._emit_order(serial, dispatch)
+
+    def _stop_stranded(self, serials: Iterable[str]) -> None:
+        """Tell robots to drop an order whose released base crosses a closed node.
+
+        A released base cannot be changed, so the order is cancelled and :meth:`_replace_order`
+        gives the robot a new one from where it stands once it has stopped.
+        """
+        for serial in serials:
+            dispatch = self._dispatch.get(serial)
+            if dispatch is None or dispatch.stopping_since_s is not None:
+                continue
+            task = self._tasks[dispatch.task_id]
+            if self._waiting_pick(task) is not None:
+                continue  # the picker is loading, the robot cannot drive on before that anyway
+            with log_context(robot=serial, task=task.id):
+                log.warning("a closed node lies in the released base, dropping the order")
+            dispatch.stopping_since_s = self.now_s
+            self.send_instant(serial, InstantActionType.CANCEL_ORDER)
+
+    def _replace_order(self, record: RobotRecord, dispatch: Dispatch) -> None:
+        """Give a robot that has dropped its order a new one for the stops it has left.
+
+        The route avoids the closed nodes. When there is none the robot waits where it is and the
+        next tick tries again, as a node may open by then.
+        """
+        serial = record.serial
+        assert dispatch.stopping_since_s is not None and record.node is not None
+        if not record.order_complete:
+            if self.now_s - dispatch.stopping_since_s >= ORPHAN_RETRY_S:
+                dispatch.stopping_since_s = self.now_s
+                self.send_instant(serial, InstantActionType.CANCEL_ORDER)
+            return
+        task = self._tasks[dispatch.task_id]
+        remaining = dispatch.stop_nodes[dispatch.done :]
+        others = {n for n, holder in self.traffic.locks.snapshot().items() if holder != serial}
+        itinerary = route_through(
+            self.wh, record.node, remaining, occupied=others, blocked=self.blockages.nodes()
+        )
+        with log_context(robot=serial, task=task.id):
+            if itinerary is None:
+                return
+            if self.traffic.position(serial) != record.node:
+                self.traffic.remove_robot(serial)
+                try:
+                    self.traffic.add_robot(serial, record.node)
+                except TrafficError as exc:
+                    log.error("robot cannot be tracked: %s", exc)
+                    return
+            order_id = self._next_order_id()
+            replacement = Dispatch(
+                task_id=task.id,
+                order_id=order_id,
+                nodes=list(itinerary.nodes),
+                stop_nodes=dispatch.stop_nodes,
+                stop_actions=per_stop_actions(order_id, task.stops),
+                stop_pos=[None] * dispatch.done + list(itinerary.stop_indices),
+                done=dispatch.done,
+            )
+            self._dispatch[serial] = replacement
+            self.traffic.set_route(
+                serial, replacement.nodes, priority=task.priority, waypoints=remaining
+            )
+            log.info("new order %s round the closed nodes", order_id)
 
     def _adopt_route(self, serial: str, dispatch: Dispatch, position: int) -> None:
         """Traffic control replaced the route (a detour began or ended): follow it."""
