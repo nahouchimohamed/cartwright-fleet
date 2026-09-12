@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from fastapi import Depends, Request
 
 from cartwright.api.links import EventFeed, RobotLinks
-from cartwright.api.views import robot_view
+from cartwright.api.views import block_view, robot_view
 from cartwright.events import Event
 from cartwright.fleet import FleetManager, Outbound
 from cartwright.logging import get_logger
@@ -125,6 +125,7 @@ class Service:
             "now_s": manager.now_s,
             "robots": [robot_view(manager, r).model_dump() for r in manager.registry.records()],
             "tasks": {state.value: counts.get(state.value, 0) for state in TaskState},
+            "blocks": [block_view(b).model_dump() for b in manager.blockages.active()],
         }
 
     def accepts_robot(self, token: str | None) -> bool:

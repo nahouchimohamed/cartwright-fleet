@@ -11,9 +11,10 @@ from pydantic import BaseModel, Field
 from cartwright.api.auth import DISPATCH, READ
 from cartwright.api.errors import ApiError
 from cartwright.api.service import ServiceDep
+from cartwright.api.views import BlockOut, block_view
 from cartwright.map import Warehouse
 from cartwright.map.render import render_svg
-from cartwright.traffic import Blockage, BlockageError
+from cartwright.traffic import BlockageError
 
 router = APIRouter(prefix="/v1", tags=["map"])
 
@@ -43,25 +44,8 @@ class BlockIn(BaseModel):
     """Seconds until the node opens again. Without it the node stays closed until it is opened."""
 
 
-class BlockOut(BaseModel):
-    node: str
-    source: str
-    """``api`` for an operator, ``robot:<serial>`` when a robot reported an obstacle."""
-    since_s: float
-    expires_s: float | None
-
-
 class BlockList(BaseModel):
     items: list[BlockOut]
-
-
-def block_view(blockage: Blockage) -> BlockOut:
-    return BlockOut(
-        node=blockage.node,
-        source=blockage.source,
-        since_s=blockage.since_s,
-        expires_s=blockage.expires_s,
-    )
 
 
 @router.get("/map", dependencies=[READ])

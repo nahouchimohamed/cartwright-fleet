@@ -1,10 +1,11 @@
-"""How robots look to API clients. Shared by the endpoints and the live feed."""
+"""How robots and closed nodes look to API clients. Shared by the endpoints and the live feed."""
 
 from __future__ import annotations
 
 from pydantic import BaseModel
 
 from cartwright.fleet import FleetManager, RobotRecord
+from cartwright.traffic import Blockage
 
 
 class CapabilitiesOut(BaseModel):
@@ -60,4 +61,21 @@ def robot_view(manager: FleetManager, record: RobotRecord) -> RobotOut:
         capabilities=CapabilitiesOut(
             totes=caps.totes, max_payload_kg=caps.max_payload_kg, classes=sorted(caps.classes)
         ),
+    )
+
+
+class BlockOut(BaseModel):
+    node: str
+    source: str
+    """``api`` for an operator, ``robot:<serial>`` when a robot reported an obstacle."""
+    since_s: float
+    expires_s: float | None
+
+
+def block_view(blockage: Blockage) -> BlockOut:
+    return BlockOut(
+        node=blockage.node,
+        source=blockage.source,
+        since_s=blockage.since_s,
+        expires_s=blockage.expires_s,
     )

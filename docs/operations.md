@@ -170,8 +170,8 @@ the later end wins, and a node with no end keeps none. A robot that reports an `
 that node too, for `traffic.obstacle_ttl_s`. The map's own `blocked` cells cannot be closed this
 way, and a node that does not exist is a `422 block_rejected`.
 
-Live updates are on `/ws/events`: a `snapshot` of robots and task counts after every tick, and
-an `event` for every change (`task_state_changed`, `task_priority_changed`,
+Live updates are on `/ws/events`: a `snapshot` of robots, task counts and closed nodes after
+every tick, and an `event` for every change (`task_state_changed`, `task_priority_changed`,
 `robot_state_changed`, `pick_requested`, `pick_confirmed`, `deadlock_detected`,
 `deadlock_resolved`, `deadlock_unresolved`, `blockage_added`, `blockage_expired`).
 

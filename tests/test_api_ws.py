@@ -238,3 +238,18 @@ def test_the_event_feed_needs_a_key_unless_in_dev_mode(corridor_wh):
             assert ws.receive_json()["type"] == "snapshot"
         with pytest.raises(WebSocketDisconnect), c.websocket_connect("/ws/events?api_key=nope"):
             pass
+
+
+def test_snapshots_carry_the_closed_nodes(corridor_wh):
+    clock = Clock()
+    with api(corridor_wh, clock) as (c, _, svc):
+        c.post("/v1/map/blocks", json={"node": "x4y0", "ttl_s": 30})
+        with c.websocket_connect("/ws/events") as ws:
+            first = ws.receive_json()
+            c.delete("/v1/map/blocks/x4y0")
+            c.portal.call(svc.step)
+            batch = drain(ws)
+    assert first["blocks"] == [{"node": "x4y0", "source": "api", "since_s": 0.0, "expires_s": 30.0}]
+    assert [m["type"] for m in batch] == ["event", "snapshot"]
+    assert batch[0]["event"]["kind"] == "blockage_expired" and batch[0]["event"]["removed"] is True
+    assert batch[1]["blocks"] == []
