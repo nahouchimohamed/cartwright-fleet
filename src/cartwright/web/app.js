@@ -10,7 +10,7 @@ const TASK_STATES = ["QUEUED", "ASSIGNED", "IN_PROGRESS", "DONE", "FAILED", "CAN
 
 const $ = (id) => document.getElementById(id);
 const view = new MapView($("map"));
-const state = { robots: [], tasks: {}, tick: 0, selected: null };
+const state = { robots: [], tasks: {}, blocks: [], tick: 0, selected: null };
 const taskTable = new TaskTable({
   body: $("tasks"),
   filter: $("task-filter"),
@@ -125,8 +125,10 @@ function handle(message) {
   if (message.type === "snapshot") {
     state.robots = message.robots;
     state.tasks = message.tasks;
+    state.blocks = message.blocks || [];
     state.tick = message.tick;
     $("clock").textContent = `tick ${message.tick}`;
+    view.setBlocks(state.blocks);
     view.setRobots(state.robots);
     renderRobots();
     renderCounts();

@@ -102,6 +102,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .swatch.pick-bay, .swatch.working { background: #3b6fd4; }
 .swatch.idle { background: #7b8aa0; }
 .swatch.error { background: #d94f4f; }
+.swatch.closed { background: rgba(201, 122, 26, 0.35); border: 1px solid #c97a1a; }
 
 .notice {
   margin: 10px 0 0;

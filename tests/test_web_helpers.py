@@ -123,6 +123,47 @@ def test_the_battery_colour_warns_below_a_quarter():
     assert len(set(colours)) == 3 and colours[0] == "#d94f4f"
 
 
+DRAW_CLOSED = """
+  globalThis.window = { devicePixelRatio: 1 };
+  globalThis.ResizeObserver = class { observe() {} };
+  const calls = [];
+  const ctx = new Proxy({}, {
+    get: (_, name) => (...args) => { calls.push([name, ...args]); },
+    set: () => true,
+  });
+  const canvas = {
+    getContext: () => ctx,
+    parentElement: { clientWidth: 264 },
+    style: {},
+    addEventListener() {},
+  };
+  const view = new map.MapView(canvas);
+  view.setMap({
+    name: "t", width: 3, height: 2, grid: ["...", "..."], stations: [], one_way: [], blocked: [],
+  });
+  calls.length = 0;
+  view.setBlocks(BLOCKS);
+  return {
+    crosses: calls.filter(([name]) => name === "stroke").length,
+    squares: calls.filter(([name, x, y]) => name === "fillRect" && x % 80 === 0 && y % 80 === 0)
+      .map(([, x, y, w, h]) => [x, y, w, h]),
+  };
+"""
+
+
+def test_closed_nodes_are_drawn_where_they_are():
+    blocks = [{"node": "x1y0", "source": "api"}, {"node": "x2y1", "source": "robot:amr-1"}]
+    drawn = run_js(DRAW_CLOSED.replace("BLOCKS", json.dumps(blocks)))
+    assert drawn["crosses"] == 2
+    assert [80, 0, 80, 80] in drawn["squares"] and [160, 80, 80, 80] in drawn["squares"]
+
+
+def test_a_closed_node_that_is_not_a_grid_node_is_skipped():
+    stray = json.dumps([{"node": "somewhere", "source": "api"}])
+    drawn = run_js(DRAW_CLOSED.replace("BLOCKS", stray))
+    assert drawn["crosses"] == 0
+
+
 def task(identifier, state, priority=5, **extra):
     return {
         "id": identifier,
