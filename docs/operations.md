@@ -168,7 +168,9 @@ it stays queued until the node opens. A robot whose released route already runs 
 cancels its order and gets a new one from where it stands. Closing a closed node only extends it:
 the later end wins, and a node with no end keeps none. A robot that reports an `obstacle` error on a node closes
 that node too, for `traffic.obstacle_ttl_s`. The map's own `blocked` cells cannot be closed this
-way, and a node that does not exist is a `422 block_rejected`.
+way, and a node that does not exist is a `422 block_rejected`. The dashboard draws closed nodes
+crossed in amber, lists them with who closed them and until when, and has a form to close a node
+and a button to open one.
 
 Live updates are on `/ws/events`: a `snapshot` of robots, task counts and closed nodes after
 every tick, and an `event` for every change (`task_state_changed`, `task_priority_changed`,

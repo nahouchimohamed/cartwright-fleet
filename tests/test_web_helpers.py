@@ -21,7 +21,7 @@ def run_js(body: str) -> object:
     """Run ``body`` as a module with the dashboard's modules imported, return what it printed."""
     imports = "\n".join(
         f"import * as {name} from {json.dumps((WEB_DIR / f'{name}.js').as_uri())};"
-        for name in ("events", "map", "tasks")
+        for name in ("blocks", "events", "map", "tasks")
     )
     run = f"const out = await (async () => {{ {body} }})();"
     source = f"{imports}\n{run}\nconsole.log(JSON.stringify(out));"
@@ -121,6 +121,19 @@ def test_nodes_are_parsed_into_columns_and_rows():
 def test_the_battery_colour_warns_below_a_quarter():
     colours = run_js("return [0.1, 0.4, 0.9].map(map.batteryColor);")
     assert len(set(colours)) == 3 and colours[0] == "#d94f4f"
+
+
+def test_a_closed_node_says_who_closed_it_and_until_when():
+    robot = {"node": "x4y2", "source": "robot:amr-03", "since_s": 1.0, "expires_s": 90.0}
+    operator = {"node": "x4y2", "source": "api", "since_s": 1.0, "expires_s": None}
+    assert run_js(f"return blocks.blockReason({json.dumps(robot)});") == (
+        "amr-03 reported an obstacle"
+    )
+    assert run_js(f"return blocks.blockReason({json.dumps(operator)});") == (
+        "closed by an operator"
+    )
+    assert run_js(f"return blocks.blockUntil({json.dumps(robot)});") == "until 90 s"
+    assert run_js(f"return blocks.blockUntil({json.dumps(operator)});") == "until opened"
 
 
 DRAW_CLOSED = """

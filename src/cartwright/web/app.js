@@ -1,6 +1,7 @@
 // The live dashboard: the map, the robots, the task counts and the event feed.
 
 import { ApiError, apiKey, call, eventsUrl, setApiKey } from "./api.js";
+import { BlockPanel } from "./blocks.js";
 import { clockLabel, describe } from "./events.js";
 import { MapView, batteryColor } from "./map.js";
 import { TASK_EVENTS, TaskTable } from "./tasks.js";
@@ -17,6 +18,13 @@ const taskTable = new TaskTable({
   trips: $("task-trips"),
   status: $("task-status"),
   note: $("task-note"),
+});
+const blockPanel = new BlockPanel({
+  list: $("blocks"),
+  form: $("block-form"),
+  node: $("block-node"),
+  minutes: $("block-minutes"),
+  status: $("block-status"),
 });
 let socket = null;
 let retryMs = 1000;
@@ -129,6 +137,7 @@ function handle(message) {
     state.tick = message.tick;
     $("clock").textContent = `tick ${message.tick}`;
     view.setBlocks(state.blocks);
+    blockPanel.render(state.blocks);
     view.setRobots(state.robots);
     renderRobots();
     renderCounts();
