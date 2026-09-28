@@ -1,9 +1,11 @@
+import json
 import threading
 
 import pytest
 
 from cartwright.store import DuplicateExternalRef, SqliteStore, StoreError
 from cartwright.tasks import Requirements, Task, TaskState
+from cartwright.traffic import Blockage
 
 
 @pytest.fixture
@@ -166,3 +168,27 @@ def test_several_threads_can_share_one_store(tmp_path):
         thread.join()
     assert errors == []
     assert store.count_tasks() == 160 and len(store.events(limit=1000)) == 160
+
+
+class TestBlockages:
+    def test_closed_nodes_come_back_as_they_went_in(self, store):
+        saved = [Blockage("x2y0", "api", 5.0, None), Blockage("x4y0", "robot:amr-1", 7.0, 70.5)]
+        store.save_blockages(saved)
+        assert store.load_blockages() == saved
+
+    def test_nothing_saved_means_nothing_closed(self, store):
+        assert store.load_blockages() == []
+
+    def test_saving_replaces_what_was_saved(self, store):
+        store.save_blockages([Blockage("x2y0", "api", 5.0)])
+        store.save_blockages([])
+        assert store.load_blockages() == []
+
+    def test_an_entry_that_cannot_be_read_is_skipped(self, store):
+        good = {"node": "x2y0", "source": "api", "since_s": 1, "expires_s": None}
+        store.set_meta("blockages", json.dumps([good, {"node": "x4y0"}, "junk"]))
+        assert [b.node for b in store.load_blockages()] == ["x2y0"]
+
+    def test_text_that_is_not_json_is_ignored(self, store):
+        store.set_meta("blockages", "{not json")
+        assert store.load_blockages() == []

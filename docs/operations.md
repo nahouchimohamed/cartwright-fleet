@@ -272,8 +272,10 @@ sqlite3 cartwright.db ".backup cartwright-backup.db"
 ```
 
 When the process starts it loads the tasks from the file. Tasks that were assigned or under way
-return to the queue and automatic charge and park trips are dropped. Tasks and events are kept
-for good; there is no purge command yet.
+return to the queue and automatic charge and park trips are dropped. Closed nodes are saved when
+they change and closed again on start, with the end time they had; one whose time ran out in the
+meantime opens on the first tick. Tasks and events are kept for good; there is no purge command
+yet.
 
 ## Benchmarks
 

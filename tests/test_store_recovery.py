@@ -4,6 +4,7 @@ from cartwright.events import TaskStateChanged
 from cartwright.fleet import DuplicateTask, FleetManager
 from cartwright.store import SqliteStore
 from cartwright.tasks import Task, TaskKind, TaskState
+from cartwright.traffic import Blockage
 from fleet_helpers import OrderAudit, events_of, make_fleet, restart, run_audited, settings
 
 NO_PARKING = settings(fleet={"park_idle": False})
@@ -158,3 +159,35 @@ def test_a_lost_cancel_is_sent_again(corridor_wh):
     run_audited(again, audit, until=lambda: not robot.is_busy, max_ticks=100)
     sent = audit.instants["amr-1"]
     assert len(sent) >= 2 and set(sent) == {"cancelOrder"}
+
+
+def test_closed_nodes_come_back_after_a_restart(corridor_wh, tmp_path):
+    path = tmp_path / "fleet.db"
+    fleet, _ = make_fleet(corridor_wh, {"amr-1": "x0y0"}, config=NO_PARKING)
+    fleet.manager.block("x4y0")
+    fleet.manager.block("x2y0", ttl_s=600.0)
+    store = SqliteStore(path)
+    store.save_blockages(fleet.manager.blockages.active())
+    store.close()
+
+    reopened = SqliteStore(path)
+    again, _ = restart(fleet)
+    reopened.attach(again.manager)
+    summary = reopened.recover(again.manager)
+    assert summary.blockages == 2
+    assert again.manager.blockages.active() == fleet.manager.blockages.active()
+    assert again.manager.traffic.closed == frozenset({"x2y0", "x4y0"})
+
+
+def test_a_restored_closure_still_holds_tasks_back(corridor_wh):
+    fleet, _ = make_fleet(corridor_wh, {"amr-1": "x0y0"}, config=NO_PARKING)
+    store = SqliteStore()
+    store.save_blockages([Blockage("x4y0", "api", 0.0)])
+    again, _ = restart(fleet)
+    store.recover(again.manager)
+    task = again.manager.submit(Task.transport("x2y0", "x6y0"))
+    again.run(20)
+    waiting = task.state
+    again.manager.unblock("x4y0")
+    again.run_until(lambda: task.state is TaskState.DONE, max_ticks=80)
+    assert waiting is TaskState.QUEUED

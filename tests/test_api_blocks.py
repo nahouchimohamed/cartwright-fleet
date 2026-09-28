@@ -137,3 +137,17 @@ def test_changing_blocks_needs_the_dispatch_scope(corridor_wh):
         opened = client.delete("/v1/map/blocks/x4y0", headers={"X-API-Key": dispatch})
     assert [r.status_code for r in denied] == [403, 403]
     assert (listed.status_code, closed.status_code, opened.status_code) == (200, 201, 204)
+
+
+def test_the_service_saves_the_closed_nodes_when_they_change(corridor_wh):
+    store = SqliteStore()
+    with api(corridor_wh, store=store) as (client, _, service):
+        client.post("/v1/map/blocks", json={"node": "x4y0", "ttl_s": 3})
+        client.post("/v1/map/blocks", json={"node": "x2y0"})
+        saved = {b.node: b.expires_s for b in store.load_blockages()}
+        client.delete("/v1/map/blocks/x2y0")
+        after_opening = [b.node for b in store.load_blockages()]
+        client.portal.call(service.step, 5.0)
+        after_expiry = store.load_blockages()
+    assert saved == {"x2y0": None, "x4y0": 3.0}
+    assert after_opening == ["x4y0"] and after_expiry == []

@@ -75,6 +75,7 @@ async def close_node(body: BlockIn, response: Response, service: ServiceDep) -> 
         blockage = manager.block(body.node, body.ttl_s)
     except BlockageError as exc:
         raise ApiError(422, "block_rejected", str(exc)) from exc
+    service.persist_blockages()
     if known:
         response.status_code = 200
     return block_view(blockage)
@@ -85,4 +86,5 @@ async def open_node(node: str, service: ServiceDep) -> Response:
     """Open a node again, whoever closed it."""
     if not service.manager.unblock(node):
         raise ApiError(404, "block_not_found", f"{node} is not closed")
+    service.persist_blockages()
     return Response(status_code=204)

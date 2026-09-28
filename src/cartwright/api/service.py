@@ -62,6 +62,7 @@ class Service:
         if webhooks is not None:
             self._register_webhook_metrics(webhooks)
         self.expects_ticks = False
+        self._saved_blockages = manager.blockages.active()
         self.last_tick_at: float | None = None
         self.last_tick_error: str | None = None
 
@@ -72,11 +73,20 @@ class Service:
         now = self.clock() if now_s is None else now_s
         out = self.manager.tick(now)
         self.last_tick_at = now
+        self.persist_blockages()
         await self.links.send(out)
         for hook in self.step_hooks:
             hook(out, now)
         await self.feed.flush(self.snapshot)
         return out
+
+    def persist_blockages(self) -> None:
+        """Save the closed nodes if they changed since they were last saved."""
+        active = self.manager.blockages.active()
+        if self.store is None or active == self._saved_blockages:
+            return
+        self.store.save_blockages(active)
+        self._saved_blockages = active
 
     def _register_link_metrics(self) -> None:
         registry = self.metrics.registry

@@ -7,6 +7,7 @@ passes the time in.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from cartwright.map import Warehouse
@@ -55,6 +56,19 @@ class BlockageBook:
             held = replace(held, expires_s=expires)
             self._blockages[node] = held
         return held, False
+
+    def load(self, blockages: Iterable[Blockage]) -> list[Blockage]:
+        """Take back blockages an earlier run saved, with their times as they were.
+
+        A node the map no longer has, or now closes itself, is left out. Returns what was kept.
+        """
+        kept = []
+        for blockage in blockages:
+            if not self.wh.has_node(blockage.node) or self.wh.is_blocked(blockage.node):
+                continue
+            self._blockages[blockage.node] = blockage
+            kept.append(blockage)
+        return kept
 
     def remove(self, node: str) -> Blockage | None:
         """Open ``node`` again. Returns what was removed, ``None`` if it was not closed."""

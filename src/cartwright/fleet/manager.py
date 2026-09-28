@@ -102,6 +102,8 @@ class RestoreSummary:
     """Tasks that were in flight when the manager stopped and are queued again."""
     dropped: tuple[str, ...]
     """Automatic trips (charging, parking) that were cancelled instead of resumed."""
+    blockages: int = 0
+    """Closed nodes that were closed again."""
 
 
 class TaskFinished(ValueError):
@@ -542,6 +544,17 @@ class FleetManager:
             )
             self._apply_blockages()
         return blockage
+
+    def restore_blockages(self, blockages: Iterable[Blockage]) -> list[Blockage]:
+        """Close again the nodes an earlier run had closed, with the end times they had.
+
+        A node whose time ran out while nothing was running opens on the first tick. Returns the
+        blockages that were taken back.
+        """
+        kept = self.blockages.load(blockages)
+        if kept:
+            self._apply_blockages()
+        return kept
 
     def unblock(self, node: str) -> bool:
         """Open ``node`` again. Returns ``False`` when it was not closed."""

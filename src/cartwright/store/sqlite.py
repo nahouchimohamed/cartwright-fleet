@@ -13,7 +13,7 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,13 +24,18 @@ from cartwright.events import (
     event_kind,
     event_to_dict,
 )
+from cartwright.logging import get_logger
 from cartwright.store.migrations import MIGRATIONS, migrate
 from cartwright.tasks import Task, TaskState
+from cartwright.traffic import Blockage
 
 if TYPE_CHECKING:
     from cartwright.fleet import FleetManager, RestoreSummary
 
+log = get_logger("store")
+
 ORDER_SEQ = "order_seq"
+BLOCKAGES = "blockages"
 
 RecordHook = Callable[[Event, "FleetManager"], None]
 
@@ -237,6 +242,42 @@ class SqliteStore:
                 (key, value),
             )
 
+    # -- closed nodes -------------------------------------------------------------------------
+
+    def save_blockages(self, blockages: Iterable[Blockage]) -> None:
+        """Keep these as the closed nodes, in place of what was saved before."""
+        rows = [
+            {"node": b.node, "source": b.source, "since_s": b.since_s, "expires_s": b.expires_s}
+            for b in blockages
+        ]
+        self.set_meta(BLOCKAGES, json.dumps(rows))
+
+    def load_blockages(self) -> list[Blockage]:
+        """The closed nodes saved last. An entry that cannot be read is skipped."""
+        raw = self.get_meta(BLOCKAGES)
+        if not raw:
+            return []
+        try:
+            rows = json.loads(raw)
+        except ValueError:
+            log.warning("the saved closed nodes are not valid JSON and were ignored")
+            return []
+        found = []
+        for row in rows if isinstance(rows, list) else []:
+            try:
+                expires = row["expires_s"]
+                found.append(
+                    Blockage(
+                        str(row["node"]),
+                        str(row["source"]),
+                        float(row["since_s"]),
+                        None if expires is None else float(expires),
+                    )
+                )
+            except (KeyError, TypeError, ValueError):
+                log.warning("a saved closed node could not be read and was skipped")
+        return found
+
     # -- api keys -----------------------------------------------------------------------------
 
     def add_api_key(
@@ -396,7 +437,9 @@ class SqliteStore:
         manager.bus.subscribe(Event, record)
 
     def recover(self, manager: FleetManager) -> RestoreSummary:
-        """Hand the stored tasks to a new manager. Call :meth:`attach` first, so the changes
-        recovery makes are saved too."""
+        """Hand the stored tasks and closed nodes to a new manager. Call :meth:`attach` first,
+        so the changes recovery makes are saved too."""
         order_seq = int(self.get_meta(ORDER_SEQ, "0") or 0)
-        return manager.restore(self.list_tasks(), order_seq=order_seq)
+        summary = manager.restore(self.list_tasks(), order_seq=order_seq)
+        closed = manager.restore_blockages(self.load_blockages())
+        return replace(summary, blockages=len(closed))

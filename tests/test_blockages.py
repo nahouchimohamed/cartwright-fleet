@@ -2,7 +2,7 @@ import pytest
 
 from cartwright.events import BlockageAdded, BlockageExpired, event_to_dict
 from cartwright.map import Warehouse
-from cartwright.traffic import BlockageBook, BlockageError
+from cartwright.traffic import Blockage, BlockageBook, BlockageError
 
 
 @pytest.fixture
@@ -116,3 +116,20 @@ def test_the_events_describe_themselves_for_the_dashboard():
         "node": "x2y0",
         "removed": False,
     }
+
+
+def test_saved_blockages_are_taken_back_as_they_were(book):
+    saved = [Blockage("x2y0", "api", 5.0, None), Blockage("x4y0", "robot:amr-1", 7.0, 70.0)]
+    assert book.load(saved) == saved
+    assert book.active() == saved
+    assert book.expire(69.0) == [] and book.expire(70.0) == [saved[1]]
+
+
+def test_saved_blockages_on_nodes_the_map_lost_are_left_out():
+    wh = Warehouse("m", ["..."], blocked=["x1y0"])
+    book = BlockageBook(wh)
+    kept = book.load(
+        [Blockage("x0y0", "api", 1.0), Blockage("x1y0", "api", 1.0), Blockage("x9y9", "api", 1.0)]
+    )
+    assert [b.node for b in kept] == ["x0y0"]
+    assert book.nodes() == frozenset({"x0y0"})
