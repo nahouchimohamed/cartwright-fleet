@@ -21,7 +21,7 @@ def run_js(body: str) -> object:
     """Run ``body`` as a module with the dashboard's modules imported, return what it printed."""
     imports = "\n".join(
         f"import * as {name} from {json.dumps((WEB_DIR / f'{name}.js').as_uri())};"
-        for name in ("events", "map", "tasks")
+        for name in ("blocks", "events", "map", "tasks")
     )
     run = f"const out = await (async () => {{ {body} }})();"
     source = f"{imports}\n{run}\nconsole.log(JSON.stringify(out));"
@@ -85,6 +85,24 @@ def test_a_task_change_names_the_task_the_states_and_the_robot():
     assert text == "t-00007 assigned → in_progress on amr-03"
 
 
+def test_a_blockage_says_who_closed_the_node():
+    base = {"kind": "blockage_added", "at_s": 1.0, "node": "x4y2", "expires_s": None}
+    robot = run_js(f"return events.describe({json.dumps({**base, 'source': 'robot:amr-03'})});")
+    assert robot == "x4y2 closed after amr-03 reported an obstacle"
+    operator = run_js(f"return events.describe({json.dumps({**base, 'source': 'api'})});")
+    assert operator == "x4y2 closed by an operator"
+
+
+def test_a_node_opens_again_by_itself_or_by_hand():
+    base = {"kind": "blockage_expired", "at_s": 1.0, "node": "x4y2"}
+    assert run_js(f"return events.describe({json.dumps({**base, 'removed': False})});") == (
+        "x4y2 open again"
+    )
+    assert run_js(f"return events.describe({json.dumps({**base, 'removed': True})});") == (
+        "x4y2 reopened by an operator"
+    )
+
+
 def test_an_unknown_event_is_worded_from_its_kind():
     text = run_js('return events.describe({ kind: "robot_got_lost", at_s: 0 });')
     assert text == "robot got lost"
@@ -103,6 +121,60 @@ def test_nodes_are_parsed_into_columns_and_rows():
 def test_the_battery_colour_warns_below_a_quarter():
     colours = run_js("return [0.1, 0.4, 0.9].map(map.batteryColor);")
     assert len(set(colours)) == 3 and colours[0] == "#d94f4f"
+
+
+def test_a_closed_node_says_who_closed_it_and_until_when():
+    robot = {"node": "x4y2", "source": "robot:amr-03", "since_s": 1.0, "expires_s": 90.0}
+    operator = {"node": "x4y2", "source": "api", "since_s": 1.0, "expires_s": None}
+    assert run_js(f"return blocks.blockReason({json.dumps(robot)});") == (
+        "amr-03 reported an obstacle"
+    )
+    assert run_js(f"return blocks.blockReason({json.dumps(operator)});") == (
+        "closed by an operator"
+    )
+    assert run_js(f"return blocks.blockUntil({json.dumps(robot)});") == "until 90 s"
+    assert run_js(f"return blocks.blockUntil({json.dumps(operator)});") == "until opened"
+
+
+DRAW_CLOSED = """
+  globalThis.window = { devicePixelRatio: 1 };
+  globalThis.ResizeObserver = class { observe() {} };
+  const calls = [];
+  const ctx = new Proxy({}, {
+    get: (_, name) => (...args) => { calls.push([name, ...args]); },
+    set: () => true,
+  });
+  const canvas = {
+    getContext: () => ctx,
+    parentElement: { clientWidth: 264 },
+    style: {},
+    addEventListener() {},
+  };
+  const view = new map.MapView(canvas);
+  view.setMap({
+    name: "t", width: 3, height: 2, grid: ["...", "..."], stations: [], one_way: [], blocked: [],
+  });
+  calls.length = 0;
+  view.setBlocks(BLOCKS);
+  return {
+    crosses: calls.filter(([name]) => name === "stroke").length,
+    squares: calls.filter(([name, x, y]) => name === "fillRect" && x % 80 === 0 && y % 80 === 0)
+      .map(([, x, y, w, h]) => [x, y, w, h]),
+  };
+"""
+
+
+def test_closed_nodes_are_drawn_where_they_are():
+    blocks = [{"node": "x1y0", "source": "api"}, {"node": "x2y1", "source": "robot:amr-1"}]
+    drawn = run_js(DRAW_CLOSED.replace("BLOCKS", json.dumps(blocks)))
+    assert drawn["crosses"] == 2
+    assert [80, 0, 80, 80] in drawn["squares"] and [160, 80, 80, 80] in drawn["squares"]
+
+
+def test_a_closed_node_that_is_not_a_grid_node_is_skipped():
+    stray = json.dumps([{"node": "somewhere", "source": "api"}])
+    drawn = run_js(DRAW_CLOSED.replace("BLOCKS", stray))
+    assert drawn["crosses"] == 0
 
 
 def task(identifier, state, priority=5, **extra):

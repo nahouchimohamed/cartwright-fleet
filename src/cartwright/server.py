@@ -73,6 +73,7 @@ def build_app(
                 "tasks": summary.loaded,
                 "requeued": len(summary.requeued),
                 "dropped": len(summary.dropped),
+                "blockages": summary.blockages,
             }
         },
     )

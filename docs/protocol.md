@@ -90,7 +90,7 @@ the manager waits 30 seconds before it asks that robot again.
 | `driving` | Reported to API clients. |
 | `batteryState.batteryCharge`, `.charging` | Charging decisions and the battery rule of the allocator. |
 | `operatingMode` | Only `AUTOMATIC` robots get work. |
-| `errors` | A `FATAL` error takes the robot out of allocation; errors are shown through the API. |
+| `errors` | A `FATAL` error takes the robot out of allocation; errors are shown through the API. An error of type `obstacle` with a `nodeId` reference closes that node for `traffic.obstacle_ttl_s` seconds, for every robot. |
 | `nodeStates`, `edgeStates`, `actionStates` | A robot is done with its order when none of them is left open. |
 | `headerId`, `timestamp` | Older or duplicate states are ignored. |
 

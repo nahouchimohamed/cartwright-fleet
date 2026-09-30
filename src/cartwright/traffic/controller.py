@@ -10,6 +10,12 @@ node off every route (a *detour*) and resumes once the robot it yielded to has p
 
 A robot that waits behind one that has stopped for good (parked, charging) cannot expect it to
 move, so after ``replan_after`` steps it looks for a way around.
+
+Nodes can be closed from outside (see :meth:`TrafficController.set_closed`). Nobody takes the
+lock on a closed node: a robot stops in front of it and detours and replans leave it out. A
+route that crosses a closed node beyond the released base is replaced by one that goes round it.
+A released base cannot be changed, so a robot whose base crosses a closed node is reported in
+:attr:`StepResult.stranded` and the caller has to stop it and give it a new order.
 """
 
 from __future__ import annotations
@@ -78,7 +84,9 @@ class StepResult:
     changed: tuple[str, ...] = ()
     """Robots whose released base grew or shrank."""
     rerouted: tuple[str, ...] = ()
-    """Robots whose route was replaced by traffic control (detours)."""
+    """Robots whose route was replaced by traffic control (detours, closed nodes)."""
+    stranded: tuple[str, ...] = ()
+    """Robots whose released base crosses a closed node ahead of them."""
     deadlocks: tuple[tuple[str, ...], ...] = ()
     events: tuple[Event, ...] = ()
 
@@ -136,6 +144,7 @@ class TrafficController:
             if zone.no_stop
             for node in wh.zone_nodes(zone.name)
         }
+        self._closed: frozenset[str] = frozenset()
         self._tracks: dict[str, Track] = {}
         self._reported: set[tuple[str, ...]] = set()
         self._unresolved: set[tuple[str, ...]] = set()
@@ -186,6 +195,18 @@ class TrafficController:
 
     def set_priority(self, serial: str, priority: int) -> None:
         self._track(serial).priority = priority
+
+    def set_closed(self, nodes: Collection[str]) -> None:
+        """Close exactly ``nodes``: no robot is given the lock on one until it is open again.
+
+        Robots that already hold a lock on a closed node keep it, so do not use this to pull a
+        robot back. A robot that stands on a closed node can still leave it.
+        """
+        self._closed = frozenset(nodes)
+
+    @property
+    def closed(self) -> frozenset[str]:
+        return self._closed
 
     def clear_route(self, serial: str) -> None:
         """The robot stands still at its node; locks ahead of it are released."""
@@ -248,6 +269,7 @@ class TrafficController:
         """
         before = {serial: track.released for serial, track in self._tracks.items()}
         rerouted: set[str] = set()
+        self._avoid_closed(rerouted)
         # Who waits for whom must be current before a detour is allowed to resume.
         for track in sorted(self._tracks.values(), key=self._contention_key):
             self._extend(track)
@@ -271,6 +293,7 @@ class TrafficController:
         return StepResult(
             changed=tuple(changed),
             rerouted=tuple(sorted(rerouted)),
+            stranded=self._stranded(),
             deadlocks=tuple(cycles),
             events=tuple(events),
         )
@@ -301,6 +324,10 @@ class TrafficController:
             first = track.held_end + 1
             last = self._unit_end(track, first)
             nodes = track.route[first : last + 1]
+            shut = next((node for node in nodes if node in self._closed), None)
+            if shut is not None:
+                track.blocked_node = shut
+                break
             blocked = next(
                 (node for node in nodes if not self.locks.available_to(track.serial, node)), None
             )
@@ -375,6 +402,45 @@ class TrafficController:
         self._unresolved = unresolved
         return events
 
+    def _avoid_closed(self, rerouted: set[str]) -> None:
+        """Take routes that cross a closed node beyond the released base round it.
+
+        The new route keeps the released base and continues from the last released node. A robot
+        that has no way round waits where it is until a node opens.
+        """
+        if not self._closed:
+            return
+        for serial in sorted(self._tracks):
+            track = self._tracks[serial]
+            if track.detour is not None or track.arrived:
+                continue
+            if not self._closed.intersection(track.route[track.held_end + 1 :]):
+                continue
+            held = {n for n, holder in self.locks.snapshot().items() if holder != serial}
+            itinerary = route_through(
+                self.wh,
+                track.route[track.held_end],
+                self._waypoints_after(track, track.held_end),
+                occupied=held,
+                blocked=self._closed,
+            )
+            if itinerary is None:
+                continue
+            self._install_route(
+                track, track.route[track.pos : track.held_end] + list(itinerary.nodes)
+            )
+            rerouted.add(serial)
+
+    def _stranded(self) -> tuple[str, ...]:
+        """Robots with a closed node in their released base, not counting the one they stand on."""
+        if not self._closed:
+            return ()
+        return tuple(
+            serial
+            for serial, track in sorted(self._tracks.items())
+            if self._closed.intersection(track.route[track.pos + 1 : track.held_end + 1])
+        )
+
     def _replan_around_parked(self, rerouted: set[str]) -> None:
         """Send robots that wait behind a robot at rest on a route that avoids it, if one exists."""
         for serial in sorted(self._tracks):
@@ -393,7 +459,11 @@ class TrafficController:
                 continue
             held = {n for n, holder in self.locks.snapshot().items() if holder != serial}
             itinerary = route_through(
-                self.wh, track.node, self._pending_waypoints(track), occupied=held
+                self.wh,
+                track.node,
+                self._pending_waypoints(track),
+                occupied=held,
+                blocked=self._closed,
             )
             if itinerary is None or blocker.node in itinerary.nodes[1:]:
                 continue
@@ -437,7 +507,11 @@ class TrafficController:
             self.wh,
             track.node,
             usable=lambda node: (
-                self.locks.available_to(track.serial, node) or self.locks.holder(node) in through
+                node not in self._closed
+                and (
+                    self.locks.available_to(track.serial, node)
+                    or self.locks.holder(node) in through
+                )
             ),
             avoid=avoid,
             max_depth=self.side_step_depth,
@@ -451,7 +525,12 @@ class TrafficController:
 
     @staticmethod
     def _pending_waypoints(track: Track) -> tuple[str, ...]:
-        """Stops the robot still has to reach: those after its position on the route.
+        """Stops the robot still has to reach: those after its position on the route."""
+        return TrafficController._waypoints_after(track, track.pos)
+
+    @staticmethod
+    def _waypoints_after(track: Track, position: int) -> tuple[str, ...]:
+        """Stops that lie beyond route index ``position``.
 
         A route made after the robot passed a stop no longer contains it, so a stop that cannot be
         found is one that lies behind the robot.
@@ -463,7 +542,7 @@ class TrafficController:
                 index = track.route.index(waypoint, index)
             except ValueError:
                 continue
-            if index > track.pos:
+            if index > position:
                 pending.append(waypoint)
         return tuple(pending) or (track.route[-1],)
 
@@ -479,10 +558,13 @@ class TrafficController:
             in_the_way = partner is not None and _waits_on(waits, detour.partner, serial)
             ahead = set(partner.route[partner.pos + 1 :]) if partner and not in_the_way else set()
             held = {n for n, holder in self.locks.snapshot().items() if holder != serial}
+            via = detour.via or (detour.goal,)
             itinerary = route_through(
-                self.wh, track.node, detour.via or (detour.goal,), occupied=held | ahead
+                self.wh, track.node, via, occupied=held | ahead, blocked=self._closed
             )
             if itinerary is None:
+                if self._closed and route_through(self.wh, track.node, via) is not None:
+                    continue  # a closed node is in the way, the robot waits for it to open
                 track.detour = None
                 continue
             route = list(itinerary.nodes)
@@ -529,6 +611,12 @@ class TrafficController:
         """The node a robot that cannot release a single node ahead is waiting to lock."""
         track = self._track(serial)
         return track.blocked_node if _stalled(track) else None
+
+    def shut_in_front(self, serial: str) -> str | None:
+        """The closed node that keeps the robot from releasing anything beyond its base."""
+        track = self._track(serial)
+        node = track.blocked_node
+        return node if node in self._closed and track.blocked_by is None else None
 
     def wait_ticks(self, serial: str) -> int:
         """Consecutive steps the robot has been unable to release a single node ahead."""

@@ -102,6 +102,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .swatch.pick-bay, .swatch.working { background: #3b6fd4; }
 .swatch.idle { background: #7b8aa0; }
 .swatch.error { background: #d94f4f; }
+.swatch.closed { background: rgba(201, 122, 26, 0.35); border: 1px solid #c97a1a; }
 
 .notice {
   margin: 10px 0 0;
@@ -189,6 +190,31 @@ table.tasks { width: 100%; border-collapse: collapse; }
 .battery i { display: block; height: 100%; background: var(--ok); }
 .battery.low i { background: var(--bad); }
 .battery.mid i { background: var(--warn); }
+
+.blocks { margin: 0 0 8px; padding: 0; list-style: none; font-size: 12px; }
+.blocks li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+.blocks li:first-child { border-top: 0; }
+.blocks .node { font-weight: 600; }
+.blocks .why { flex: 1; color: var(--muted); }
+.blocks button { padding: 2px 8px; font-size: 12px; }
+.block-form { display: flex; gap: 6px; }
+.block-form input {
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+}
+.block-form #block-node { flex: 1; }
+.block-form #block-minutes { width: 84px; }
+#block-status:empty { display: none; }
+#block-status { margin: 6px 0 0; }
 
 .events {
   margin: 0;

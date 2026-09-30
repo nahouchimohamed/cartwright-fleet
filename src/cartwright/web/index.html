@@ -24,6 +24,7 @@
         <li><i class="swatch standby"></i>standby</li>
         <li><i class="swatch dock"></i>dock</li>
         <li><i class="swatch pick-bay"></i>pick bay</li>
+        <li><i class="swatch closed"></i>closed</li>
         <li><i class="swatch round working"></i>working</li>
         <li><i class="swatch round idle"></i>idle</li>
         <li><i class="swatch round charging"></i>charging</li>
@@ -45,6 +46,18 @@
           </thead>
           <tbody id="robots"></tbody>
         </table>
+      </section>
+      <section aria-label="Closed nodes">
+        <h2>Closed nodes</h2>
+        <ul id="blocks" class="blocks"></ul>
+        <form id="block-form" class="block-form">
+          <input id="block-node" placeholder="node, e.g. x4y2" aria-label="Node"
+                 autocomplete="off" spellcheck="false" required>
+          <input id="block-minutes" type="number" min="1" max="10080" placeholder="minutes"
+                 aria-label="Minutes, empty to keep it closed">
+          <button type="submit">Close</button>
+        </form>
+        <p id="block-status" class="muted" role="status"></p>
       </section>
       <section>
         <h2>Events</h2>

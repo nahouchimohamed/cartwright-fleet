@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from fastapi import Depends, Request
 
 from cartwright.api.links import EventFeed, RobotLinks
-from cartwright.api.views import robot_view
+from cartwright.api.views import block_view, robot_view
 from cartwright.events import Event
 from cartwright.fleet import FleetManager, Outbound
 from cartwright.logging import get_logger
@@ -62,6 +62,7 @@ class Service:
         if webhooks is not None:
             self._register_webhook_metrics(webhooks)
         self.expects_ticks = False
+        self._saved_blockages = manager.blockages.active()
         self.last_tick_at: float | None = None
         self.last_tick_error: str | None = None
 
@@ -72,11 +73,20 @@ class Service:
         now = self.clock() if now_s is None else now_s
         out = self.manager.tick(now)
         self.last_tick_at = now
+        self.persist_blockages()
         await self.links.send(out)
         for hook in self.step_hooks:
             hook(out, now)
         await self.feed.flush(self.snapshot)
         return out
+
+    def persist_blockages(self) -> None:
+        """Save the closed nodes if they changed since they were last saved."""
+        active = self.manager.blockages.active()
+        if self.store is None or active == self._saved_blockages:
+            return
+        self.store.save_blockages(active)
+        self._saved_blockages = active
 
     def _register_link_metrics(self) -> None:
         registry = self.metrics.registry
@@ -125,6 +135,7 @@ class Service:
             "now_s": manager.now_s,
             "robots": [robot_view(manager, r).model_dump() for r in manager.registry.records()],
             "tasks": {state.value: counts.get(state.value, 0) for state in TaskState},
+            "blocks": [block_view(b).model_dump() for b in manager.blockages.active()],
         }
 
     def accepts_robot(self, token: str | None) -> bool:

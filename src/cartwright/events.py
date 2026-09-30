@@ -76,6 +76,25 @@ class DeadlockUnresolved(Event):
     robots: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class BlockageAdded(Event):
+    """A node is closed: something lies on it that the map does not show."""
+
+    node: str
+    source: str
+    """``api`` for an operator, ``robot:<serial>`` for an obstacle a robot reported."""
+    expires_s: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BlockageExpired(Event):
+    """A node is open again."""
+
+    node: str
+    removed: bool = False
+    """True when it was cleared by hand before it ran out."""
+
+
 Handler = Callable[[Any], None]
 
 

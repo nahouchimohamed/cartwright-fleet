@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from cartwright.allocation import AllocationContext, Capabilities, get_strategy, infeasibility
 from cartwright.config import Settings
 from cartwright.events import (
+    BlockageAdded,
+    BlockageExpired,
     EventBus,
     PickConfirmed,
     PickRequested,
@@ -58,13 +60,24 @@ from cartwright.protocol.messages import (
 )
 from cartwright.routing import route_through
 from cartwright.tasks import Stop, Task, TaskKind, TaskState
-from cartwright.traffic import TrafficController, TrafficError
+from cartwright.traffic import Blockage, BlockageBook, TrafficController, TrafficError
 
 log = get_logger("fleet")
 
 ORPHAN_RETRY_S = 10.0
 PARKING_KINDS = ("charger", "standby", "dock")
 """Station kinds where a robot can wait or charge off the lanes."""
+
+
+def _obstacle_nodes(state: State) -> list[str]:
+    """The nodes a robot says something lies on: ``obstacle`` errors with a ``nodeId`` reference."""
+    return [
+        reference.reference_value
+        for error in state.errors
+        if error.error_type == "obstacle"
+        for reference in error.error_references
+        if reference.reference_key == "nodeId"
+    ]
 
 
 def _task_number(task_id: str) -> int | None:
@@ -89,6 +102,8 @@ class RestoreSummary:
     """Tasks that were in flight when the manager stopped and are queued again."""
     dropped: tuple[str, ...]
     """Automatic trips (charging, parking) that were cancelled instead of resumed."""
+    blockages: int = 0
+    """Closed nodes that were closed again."""
 
 
 class TaskFinished(ValueError):
@@ -142,6 +157,8 @@ class Dispatch:
     """Pick actions with a ``confirmPick`` on its way to the robot."""
     confirms: dict[str, str] = field(default_factory=dict)
     """Instant action id to the pick action it confirms, until the robot reports the outcome."""
+    stopping_since_s: float | None = None
+    """Set while the robot is told to drop the order because a closed node lies in its base."""
 
 
 class FleetManager:
@@ -171,6 +188,7 @@ class FleetManager:
             min_task_battery=config.battery.min_task,
             drain_per_node=config.battery.drain_per_node,
         )
+        self.blockages = BlockageBook(wh)
         self.headers = HeaderCounter()
         self.builder = OrderBuilder(wh, manufacturer=manufacturer, headers=self.headers)
         self.now_s = 0.0
@@ -333,7 +351,8 @@ class FleetManager:
             if self.wh.is_blocked(node):
                 raise TaskRejected(f"stop {node} is blocked")
         for a, b in zip(nodes, nodes[1:], strict=False):
-            if self.ctx.distance(a, b) is None:
+            # A node that is closed for a while does not make a task impossible, so look at the map.
+            if self.ctx.distances.distance(a, b) is None:
                 raise TaskRejected(f"{b} cannot be reached from {a}")
 
     def _next_task_id(self) -> str:
@@ -506,6 +525,67 @@ class FleetManager:
         with log_context(robot=serial):
             log.warning("message rejected: %s", why)
 
+    # -- blockages ----------------------------------------------------------------------------
+
+    def block(self, node: str, ttl_s: float | None = None, *, source: str = "api") -> Blockage:
+        """Close ``node`` for ``ttl_s`` seconds, or until :meth:`unblock` when that is ``None``.
+
+        Robots stop in front of a closed node, routes and detours leave it out, and the allocator
+        treats a task that needs it as out of reach. Raises
+        :class:`~cartwright.traffic.BlockageError` for an unknown node or one the map closes.
+        """
+        blockage, created = self.blockages.add(node, self.now_s, ttl_s=ttl_s, source=source)
+        if created:
+            log.warning("node %s closed by %s", node, source)
+            self.bus.publish(
+                BlockageAdded(
+                    at_s=self.now_s, node=node, source=source, expires_s=blockage.expires_s
+                )
+            )
+            self._apply_blockages()
+        return blockage
+
+    def restore_blockages(self, blockages: Iterable[Blockage]) -> list[Blockage]:
+        """Close again the nodes an earlier run had closed, with the end times they had.
+
+        A node whose time ran out while nothing was running opens on the first tick. Returns the
+        blockages that were taken back.
+        """
+        kept = self.blockages.load(blockages)
+        if kept:
+            self._apply_blockages()
+        return kept
+
+    def unblock(self, node: str) -> bool:
+        """Open ``node`` again. Returns ``False`` when it was not closed."""
+        if self.blockages.remove(node) is None:
+            return False
+        log.info("node %s opened again", node)
+        self.bus.publish(BlockageExpired(at_s=self.now_s, node=node, removed=True))
+        self._apply_blockages()
+        return True
+
+    def _apply_blockages(self) -> None:
+        nodes = self.blockages.nodes()
+        self.traffic.set_closed(nodes)
+        self.ctx.blocked = nodes
+
+    def _update_blockages(self) -> None:
+        """Open the nodes whose time is up, then close those robots report an obstacle on."""
+        gone = self.blockages.expire(self.now_s)
+        for blockage in gone:
+            log.info("node %s opened again", blockage.node)
+            self.bus.publish(BlockageExpired(at_s=self.now_s, node=blockage.node))
+        if gone:
+            self._apply_blockages()
+        ttl = self.settings.traffic.obstacle_ttl_s
+        for record in self.registry.online():
+            if record.state is None:
+                continue
+            for node in _obstacle_nodes(record.state):
+                if self.wh.has_node(node) and not self.wh.is_blocked(node):
+                    self.block(node, ttl, source=f"robot:{record.serial}")
+
     # -- the tick -----------------------------------------------------------------------------
 
     def tick(self, now_s: float) -> list[Outbound]:
@@ -516,6 +596,7 @@ class FleetManager:
             with log_context(robot=serial):
                 log.warning("robot went silent")
         self._check_parking()
+        self._update_blockages()
         self._sync_robots()
         self.policy.supervise_charging()
         self.policy.send_low_robots_to_charge()
@@ -551,10 +632,15 @@ class FleetManager:
             if not self._ensure_tracked(record):
                 continue
             dispatch = self._dispatch.get(record.serial)
-            if dispatch is not None:
-                self._progress(record, dispatch)
-            else:
+            if dispatch is None:
                 self._clear_orphan(record)
+                continue
+            self._progress(record, dispatch)
+            if (
+                self._dispatch.get(record.serial) is dispatch
+                and dispatch.stopping_since_s is not None
+            ):
+                self._replace_order(record, dispatch)
 
     def _clear_orphan(self, record: RobotRecord) -> None:
         """Cancel an order the robot still carries but this manager knows nothing about.
@@ -756,7 +842,9 @@ class FleetManager:
         assert record.node is not None
         stops = tuple(self.wh.resolve(stop.location) for stop in task.stops)
         others = {n for n, holder in self.traffic.locks.snapshot().items() if holder != serial}
-        itinerary = route_through(self.wh, record.node, stops, occupied=others)
+        itinerary = route_through(
+            self.wh, record.node, stops, occupied=others, blocked=self.blockages.nodes()
+        )
         with log_context(robot=serial, task=task.id):
             if itinerary is None:
                 log.error("no route for task")
@@ -790,11 +878,76 @@ class FleetManager:
         for event in result.events:
             self.bus.publish(event)
         rerouted = set(result.rerouted)
+        self._stop_stranded(result.stranded)
         for serial in sorted(self._dispatch):
             dispatch = self._dispatch[serial]
             if serial in rerouted:
                 self._adopt_route(serial, dispatch, before[serial])
-            self._emit_order(serial, dispatch)
+            if dispatch.stopping_since_s is None:
+                self._emit_order(serial, dispatch)
+
+    def _stop_stranded(self, serials: Iterable[str]) -> None:
+        """Tell robots to drop an order whose released base crosses a closed node.
+
+        A released base cannot be changed, so the order is cancelled and :meth:`_replace_order`
+        gives the robot a new one from where it stands once it has stopped.
+        """
+        for serial in serials:
+            dispatch = self._dispatch.get(serial)
+            if dispatch is None or dispatch.stopping_since_s is not None:
+                continue
+            task = self._tasks[dispatch.task_id]
+            if self._waiting_pick(task) is not None:
+                continue  # the picker is loading, the robot cannot drive on before that anyway
+            with log_context(robot=serial, task=task.id):
+                log.warning("a closed node lies in the released base, dropping the order")
+            dispatch.stopping_since_s = self.now_s
+            self.send_instant(serial, InstantActionType.CANCEL_ORDER)
+
+    def _replace_order(self, record: RobotRecord, dispatch: Dispatch) -> None:
+        """Give a robot that has dropped its order a new one for the stops it has left.
+
+        The route avoids the closed nodes. When there is none the robot waits where it is and the
+        next tick tries again, as a node may open by then.
+        """
+        serial = record.serial
+        assert dispatch.stopping_since_s is not None and record.node is not None
+        if not record.order_complete:
+            if self.now_s - dispatch.stopping_since_s >= ORPHAN_RETRY_S:
+                dispatch.stopping_since_s = self.now_s
+                self.send_instant(serial, InstantActionType.CANCEL_ORDER)
+            return
+        task = self._tasks[dispatch.task_id]
+        remaining = dispatch.stop_nodes[dispatch.done :]
+        others = {n for n, holder in self.traffic.locks.snapshot().items() if holder != serial}
+        itinerary = route_through(
+            self.wh, record.node, remaining, occupied=others, blocked=self.blockages.nodes()
+        )
+        with log_context(robot=serial, task=task.id):
+            if itinerary is None:
+                return
+            if self.traffic.position(serial) != record.node:
+                self.traffic.remove_robot(serial)
+                try:
+                    self.traffic.add_robot(serial, record.node)
+                except TrafficError as exc:
+                    log.error("robot cannot be tracked: %s", exc)
+                    return
+            order_id = self._next_order_id()
+            replacement = Dispatch(
+                task_id=task.id,
+                order_id=order_id,
+                nodes=list(itinerary.nodes),
+                stop_nodes=dispatch.stop_nodes,
+                stop_actions=per_stop_actions(order_id, task.stops),
+                stop_pos=[None] * dispatch.done + list(itinerary.stop_indices),
+                done=dispatch.done,
+            )
+            self._dispatch[serial] = replacement
+            self.traffic.set_route(
+                serial, replacement.nodes, priority=task.priority, waypoints=remaining
+            )
+            log.info("new order %s round the closed nodes", order_id)
 
     def _adopt_route(self, serial: str, dispatch: Dispatch, position: int) -> None:
         """Traffic control replaced the route (a detour began or ended): follow it."""

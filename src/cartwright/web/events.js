@@ -25,6 +25,12 @@ export function describe(event) {
       return `${event.victim} stepped aside to ${event.bay} for ${event.partner}`;
     case "deadlock_unresolved":
       return `deadlock not resolved: ${event.robots.join(", ")}`;
+    case "blockage_added": {
+      const robot = event.source.startsWith("robot:") ? event.source.slice(6) : null;
+      return `${event.node} closed ${robot ? `after ${robot} reported an obstacle` : "by an operator"}`;
+    }
+    case "blockage_expired":
+      return event.removed ? `${event.node} reopened by an operator` : `${event.node} open again`;
     default:
       return event.kind.replaceAll("_", " ");
   }

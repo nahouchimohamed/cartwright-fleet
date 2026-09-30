@@ -35,6 +35,7 @@ export class MapView {
     this.ctx = canvas.getContext("2d");
     this.map = null;
     this.robots = [];
+    this.blocks = [];
     this.selected = null;
     this.cell = 24;
     this.onSelect = null;
@@ -49,6 +50,11 @@ export class MapView {
 
   setRobots(robots) {
     this.robots = robots;
+    this.draw();
+  }
+
+  setBlocks(blocks) {
+    this.blocks = blocks;
     this.draw();
   }
 
@@ -80,6 +86,7 @@ export class MapView {
     this.drawBlocked();
     this.drawOneWay();
     this.drawStations();
+    this.drawClosed();
     this.drawRobots();
   }
 
@@ -146,6 +153,31 @@ export class MapView {
         (at[1] + 0.55) * cell,
       );
     }
+  }
+
+  // Nodes an operator closed, or that a robot reported an obstacle on. The map's own blocked
+  // cells are drawn red; these are amber and crossed.
+  drawClosed() {
+    const { ctx, cell } = this;
+    ctx.save();
+    ctx.fillStyle = "rgba(201, 122, 26, 0.25)";
+    ctx.strokeStyle = "#c97a1a";
+    ctx.lineWidth = 2;
+    for (const block of this.blocks) {
+      const at = parseNode(block.node);
+      if (!at) continue;
+      const left = at[0] * cell;
+      const top = at[1] * cell;
+      const pad = cell * 0.2;
+      ctx.fillRect(left, top, cell, cell);
+      ctx.beginPath();
+      ctx.moveTo(left + pad, top + pad);
+      ctx.lineTo(left + cell - pad, top + cell - pad);
+      ctx.moveTo(left + cell - pad, top + pad);
+      ctx.lineTo(left + pad, top + cell - pad);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   drawRobots() {

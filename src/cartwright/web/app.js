@@ -1,6 +1,7 @@
 // The live dashboard: the map, the robots, the task counts and the event feed.
 
 import { ApiError, apiKey, call, eventsUrl, setApiKey } from "./api.js";
+import { BlockPanel } from "./blocks.js";
 import { clockLabel, describe } from "./events.js";
 import { MapView, batteryColor } from "./map.js";
 import { TASK_EVENTS, TaskTable } from "./tasks.js";
@@ -10,13 +11,20 @@ const TASK_STATES = ["QUEUED", "ASSIGNED", "IN_PROGRESS", "DONE", "FAILED", "CAN
 
 const $ = (id) => document.getElementById(id);
 const view = new MapView($("map"));
-const state = { robots: [], tasks: {}, tick: 0, selected: null };
+const state = { robots: [], tasks: {}, blocks: [], tick: 0, selected: null };
 const taskTable = new TaskTable({
   body: $("tasks"),
   filter: $("task-filter"),
   trips: $("task-trips"),
   status: $("task-status"),
   note: $("task-note"),
+});
+const blockPanel = new BlockPanel({
+  list: $("blocks"),
+  form: $("block-form"),
+  node: $("block-node"),
+  minutes: $("block-minutes"),
+  status: $("block-status"),
 });
 let socket = null;
 let retryMs = 1000;
@@ -125,8 +133,11 @@ function handle(message) {
   if (message.type === "snapshot") {
     state.robots = message.robots;
     state.tasks = message.tasks;
+    state.blocks = message.blocks || [];
     state.tick = message.tick;
     $("clock").textContent = `tick ${message.tick}`;
+    view.setBlocks(state.blocks);
+    blockPanel.render(state.blocks);
     view.setRobots(state.robots);
     renderRobots();
     renderCounts();

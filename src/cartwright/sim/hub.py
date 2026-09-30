@@ -18,12 +18,22 @@ class InProcessHub:
     def __init__(self) -> None:
         self._robots: dict[str, SimRobot] = {}
         self.dropped = 0
+        self.obstacles: set[str] = set()
+        """Nodes something lies on; every robot of the hub sees the same set."""
 
     def add(self, robot: SimRobot) -> SimRobot:
         if robot.serial in self._robots:
             raise ValueError(f"robot {robot.serial} is already connected")
         self._robots[robot.serial] = robot
+        robot.obstacles = self.obstacles
         return robot
+
+    def place_obstacle(self, node: str) -> None:
+        """Put something on ``node``: robots stop in front of it and report it."""
+        self.obstacles.add(node)
+
+    def clear_obstacle(self, node: str) -> None:
+        self.obstacles.discard(node)
 
     def robot(self, serial: str) -> SimRobot:
         return self._robots[serial]

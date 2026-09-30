@@ -55,6 +55,8 @@ class TrafficConfig(_Section):
     replan_after: int = Field(3, ge=1)
     aging_ticks: int = Field(50, ge=1)
     """Ticks a robot waits for a lock before its priority rises by one."""
+    obstacle_ttl_s: float = Field(60.0, gt=0)
+    """Seconds a node stays closed after a robot reported an obstacle on it."""
 
 
 class BatteryConfig(_Section):

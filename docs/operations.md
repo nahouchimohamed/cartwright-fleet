@@ -80,6 +80,7 @@ log:
 | `traffic.side_step_depth` | `6` | How far from its node a robot may step aside to break a deadlock (1 to 20). |
 | `traffic.replan_after` | `3` | Ticks behind a parked robot before a route around it is looked for. |
 | `traffic.aging_ticks` | `50` | Ticks a robot waits for a lock before its priority rises by one, up to 9. |
+| `traffic.obstacle_ttl_s` | `60` | Seconds a node stays closed after a robot reported an obstacle on it. Every new report extends it. |
 | `battery.low` | `0.25` | Robots below this charge go to a charger. |
 | `battery.resume` | `0.8` | Charging stops here, unless work is waiting that needs more. Must be above `low`. |
 | `battery.min_task` | `0.2` | Charge a robot must keep in reserve after a task. |
@@ -127,6 +128,9 @@ Every response carries an `X-Request-ID`, which is also in the log lines for tha
 | Method and path | Scope | Purpose |
 | --- | --- | --- |
 | `GET /v1/map`, `/v1/map.svg` | read | The warehouse as JSON, or drawn. |
+| `GET /v1/map/blocks` | read | The nodes that are closed for now, who closed them and until when. |
+| `POST /v1/map/blocks` | dispatch | Close a node: `{"node": "x4y0", "ttl_s": 600}`. Without `ttl_s` it stays closed. |
+| `DELETE /v1/map/blocks/{node}` | dispatch | Open a node again. |
 | `GET /v1/robots`, `/v1/robots/{serial}` | read | Status, node, battery, current task, errors. |
 | `POST /v1/robots/{serial}/pause`, `/resume` | dispatch | Stop a robot where it is, or let it go on. |
 | `POST /v1/robots/{serial}/cancel-order` | dispatch | Take the order away; its task is queued again. |
@@ -157,10 +161,21 @@ id and makes the call idempotent: sending the same order again returns the exist
 status 200 and an `Idempotent-Replayed: true` header, while the same id with different content is
 a `409 external_ref_conflict`.
 
-Live updates are on `/ws/events`: a `snapshot` of robots and task counts after every tick, and
-an `event` for every change (`task_state_changed`, `task_priority_changed`,
+**Closing a node.** A box in an aisle or a wet floor is not on the map. `POST /v1/map/blocks`
+closes the node for `ttl_s` seconds (at most seven days) or until it is opened. Robots stop in
+front of it, routes and detours go around it, and a task whose stops can only be reached through
+it stays queued until the node opens. A robot whose released route already runs through the node
+cancels its order and gets a new one from where it stands. Closing a closed node only extends it:
+the later end wins, and a node with no end keeps none. A robot that reports an `obstacle` error on a node closes
+that node too, for `traffic.obstacle_ttl_s`. The map's own `blocked` cells cannot be closed this
+way, and a node that does not exist is a `422 block_rejected`. The dashboard draws closed nodes
+crossed in amber, lists them with who closed them and until when, and has a form to close a node
+and a button to open one.
+
+Live updates are on `/ws/events`: a `snapshot` of robots, task counts and closed nodes after
+every tick, and an `event` for every change (`task_state_changed`, `task_priority_changed`,
 `robot_state_changed`, `pick_requested`, `pick_confirmed`, `deadlock_detected`,
-`deadlock_resolved`, `deadlock_unresolved`).
+`deadlock_resolved`, `deadlock_unresolved`, `blockage_added`, `blockage_expired`).
 
 ## Warehouse system integration
 
@@ -257,8 +272,10 @@ sqlite3 cartwright.db ".backup cartwright-backup.db"
 ```
 
 When the process starts it loads the tasks from the file. Tasks that were assigned or under way
-return to the queue and automatic charge and park trips are dropped. Tasks and events are kept
-for good; there is no purge command yet.
+return to the queue and automatic charge and park trips are dropped. Closed nodes are saved when
+they change and closed again on start, with the end time they had; one whose time ran out in the
+meantime opens on the first tick. Tasks and events are kept for good; there is no purge command
+yet.
 
 ## Benchmarks
 

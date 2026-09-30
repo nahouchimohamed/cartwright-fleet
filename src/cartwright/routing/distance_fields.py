@@ -37,7 +37,11 @@ class DistanceField:
 
 
 def build_distance_field(wh: Warehouse, goal: str, blocked: Collection[str] = ()) -> DistanceField:
-    """Breadth-first distances to ``goal``; ``blocked`` nodes cannot be entered or left."""
+    """Breadth-first distances to ``goal``; ``blocked`` nodes cannot be entered.
+
+    A robot that stands on a blocked node can still leave it, so such a node has a distance of
+    its own: one move more than its nearest neighbour that is not cut off.
+    """
     if not wh.has_node(goal):
         raise ValueError(f"unknown node {goal!r}")
     if goal in blocked:
@@ -50,6 +54,14 @@ def build_distance_field(wh: Warehouse, goal: str, blocked: Collection[str] = ()
             if before not in dist and before not in blocked:
                 dist[before] = dist[node] + 1
                 queue.append(before)
+    leaving = {}
+    for node in blocked:
+        if node in dist or not wh.has_node(node):
+            continue
+        reachable = [dist[after] for after in wh.neighbors(node) if after in dist]
+        if reachable:
+            leaving[node] = min(reachable) + 1
+    dist.update(leaving)
     return DistanceField(goal, dist)
 
 
