@@ -16,7 +16,9 @@ from cartwright.events import (
 from cartwright.fleet import FleetManager
 from cartwright.map import Warehouse
 from cartwright.sim.demand import Demand
+from cartwright.sim.faults import FaultPlan
 from cartwright.sim.fleet import SimFleet
+from cartwright.sim.hub import InProcessHub
 from cartwright.sim.picker import SimPicker
 from cartwright.tasks import TaskState
 
@@ -91,7 +93,15 @@ def percentile(values: Sequence[float], q: float) -> float:
 class ScenarioRun:
     """A scenario that is being played: the manager, the robots and what has been counted."""
 
-    def __init__(self, wh: Warehouse, scenario: Scenario, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        wh: Warehouse,
+        scenario: Scenario,
+        settings: Settings | None = None,
+        *,
+        hub: InProcessHub | None = None,
+        faults: FaultPlan | None = None,
+    ) -> None:
         base = (settings or Settings()).model_dump()
         config = Settings.model_validate(
             {**base, "fleet": {**base["fleet"], "strategy": scenario.strategy}}
@@ -107,7 +117,7 @@ class ScenarioRun:
         bus.subscribe(DeadlockResolved, lambda e: self._count("resolved"))
         bus.subscribe(TaskStateChanged, self._on_change)
         self.manager = FleetManager(wh, config, bus=bus)
-        self.fleet = SimFleet(self.manager)
+        self.fleet = SimFleet(self.manager, hub, faults=faults)
         for number, node in enumerate(start_nodes(wh, scenario.robots), start=1):
             self.fleet.add_robot(f"amr-{number:02d}", node)
         tick_s = self.fleet.tick_s
@@ -137,8 +147,13 @@ class ScenarioRun:
     def step(self) -> None:
         self.fleet.step()
         self.picker.step(self.fleet.now_s)
-        status = self.manager.robot_status
-        self._busy += sum(status(serial) == "working" for serial in self._serials)
+        manager = self.manager
+        # A robot whose first messages were lost is not known to the manager yet.
+        self._busy += sum(
+            manager.robot_status(serial) == "working"
+            for serial in self._serials
+            if serial in manager.registry
+        )
 
     def result(self) -> RunResult:
         tick_s = self.fleet.tick_s
@@ -172,9 +187,20 @@ class ScenarioRun:
         )
 
 
-def run_scenario(wh: Warehouse, scenario: Scenario, settings: Settings | None = None) -> RunResult:
-    """Release every task at once and step the fleet until all are finished or time runs out."""
-    run = ScenarioRun(wh, scenario, settings)
+def run_scenario(
+    wh: Warehouse,
+    scenario: Scenario,
+    settings: Settings | None = None,
+    *,
+    hub: InProcessHub | None = None,
+    faults: FaultPlan | None = None,
+) -> RunResult:
+    """Release every task at once and step the fleet until all are finished or time runs out.
+
+    A ``hub`` with a bad network and a plan of ``faults`` make the run harder; without them the
+    transport is perfect and no robot fails.
+    """
+    run = ScenarioRun(wh, scenario, settings, hub=hub, faults=faults)
     while not run.done:
         run.step()
     return run.result()
