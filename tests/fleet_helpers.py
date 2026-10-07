@@ -8,7 +8,7 @@ from typing import Any
 from cartwright.config import Settings
 from cartwright.events import Event, EventBus
 from cartwright.fleet import FleetManager
-from cartwright.map import Warehouse
+from cartwright.map import Station, Warehouse
 from cartwright.protocol.enums import Topic
 from cartwright.protocol.messages import InstantActions, Order
 from cartwright.protocol.validate import validate_order
@@ -17,6 +17,15 @@ from cartwright.sim import FaultPlan, SimFleet
 
 def settings(**sections: dict[str, Any]) -> Settings:
     return Settings.model_validate(sections)
+
+
+def yard(
+    chargers: tuple[str, ...] = ("x0y1", "x2y1"), standby: tuple[str, ...] = ("x7y1", "x8y1")
+) -> Warehouse:
+    """Two empty rows with chargers and standby cells, for robots that charge and park."""
+    stations = [Station(f"charger-{i}", "charger", n) for i, n in enumerate(chargers, 1)]
+    stations += [Station(f"standby-{i}", "standby", n) for i, n in enumerate(standby, 1)]
+    return Warehouse("yard", ["." * 9, "." * 9], stations=stations)
 
 
 def make_fleet(
