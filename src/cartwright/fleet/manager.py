@@ -155,8 +155,9 @@ class Dispatch:
     """Pick actions the picker was already asked to confirm."""
     confirmed: set[str] = field(default_factory=set)
     """Pick actions with a ``confirmPick`` on its way to the robot."""
-    confirms: dict[str, str] = field(default_factory=dict)
-    """Instant action id to the pick action it confirms, until the robot reports the outcome."""
+    confirms: dict[str, tuple[str, float]] = field(default_factory=dict)
+    """Instant action id to the pick action it confirms and when it was sent, until the robot
+    reports the outcome."""
     stopping_since_s: float | None = None
     """Set while the robot is told to drop the order because a closed node lies in its base."""
 
@@ -401,7 +402,7 @@ class FleetManager:
         instant_id = self.send_instant(
             task.robot, InstantActionType.CONFIRM_PICK, actionId=action.action_id
         )
-        dispatch.confirms[instant_id] = action.action_id
+        dispatch.confirms[instant_id] = (action.action_id, self.now_s)
         return True
 
     def _waiting_pick(self, task: Task) -> tuple[Dispatch, Action, Stop] | None:
@@ -694,7 +695,7 @@ class FleetManager:
         with log_context(robot=serial, task=task.id):
             if not self._follow(serial, dispatch, index, state.last_node_id):
                 return
-            self._review_confirmations(dispatch, state)
+            self._review_confirmations(serial, dispatch, state)
             self._advance_stops(dispatch, task, state, index)
             if dispatch.done == len(dispatch.stop_nodes):
                 self._finish(serial, dispatch, task)
@@ -737,10 +738,11 @@ class FleetManager:
             dispatch.done += 1
         task.stop_index = dispatch.done
 
-    def _review_confirmations(self, dispatch: Dispatch, state: State) -> None:
-        """Forget confirmations the robot has answered; a refused one can be sent again."""
+    def _review_confirmations(self, serial: str, dispatch: Dispatch, state: State) -> None:
+        """Forget confirmations the robot has answered. A refused one can be sent again, and one
+        nobody answered is sent again once the robot should have replied: it was lost."""
         statuses = {item.action_id: item.action_status for item in state.action_states}
-        for instant_id, pick_id in list(dispatch.confirms.items()):
+        for instant_id, (pick_id, sent_at_s) in list(dispatch.confirms.items()):
             status = statuses.get(instant_id)
             if status is ActionStatus.FINISHED:
                 del dispatch.confirms[instant_id]
@@ -748,6 +750,13 @@ class FleetManager:
                 log.warning("robot refused to confirm pick %s", pick_id)
                 dispatch.confirmed.discard(pick_id)
                 del dispatch.confirms[instant_id]
+            elif statuses.get(pick_id) is not ActionStatus.RUNNING:
+                del dispatch.confirms[instant_id]
+            elif self.now_s - sent_at_s >= self.settings.fleet.order_resend_s:
+                log.warning("pick %s is still waiting, confirming it again", pick_id)
+                del dispatch.confirms[instant_id]
+                again = self.send_instant(serial, InstantActionType.CONFIRM_PICK, actionId=pick_id)
+                dispatch.confirms[again] = (pick_id, self.now_s)
 
     def _ask_for_pick(self, serial: str, dispatch: Dispatch, task: Task) -> None:
         waiting = self._waiting_pick(task)
