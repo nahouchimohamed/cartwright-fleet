@@ -204,6 +204,9 @@ class FleetManager:
         self._instant_seq = 0
         self._out: list[Outbound] = []
         self._orphans: dict[str, tuple[str, float]] = {}
+        self._linked: dict[str, bool] = {}
+        self._returned: dict[str, float] = {}
+        """When each robot last came back after being offline."""
         self.policy = IdlePolicy(self)
         self._parking = sum(len(wh.stations_of(kind)) for kind in PARKING_KINDS)
         self._robots_seen = 0
@@ -526,6 +529,33 @@ class FleetManager:
         with log_context(robot=serial):
             log.warning("message rejected: %s", why)
 
+    # -- links --------------------------------------------------------------------------------
+
+    def overdue(self, serial: str, sent_at_s: float) -> bool:
+        """Whether a message sent to ``serial`` at ``sent_at_s`` should have been answered.
+
+        That is the case once ``fleet.order_resend_s`` has passed, and at once when the robot has
+        been offline since: nothing sent to it meanwhile arrived. Callers still check what the
+        robot reports before they send anything again.
+        """
+        if self.now_s - sent_at_s >= self.settings.fleet.order_resend_s:
+            return True
+        return self._returned.get(serial, float("-inf")) > sent_at_s
+
+    def _track_links(self) -> None:
+        """Notice robots that are back after being offline and bring them up to date."""
+        for record in self.registry.records():
+            if record.last_seen_s is None:
+                continue
+            online = record.online
+            was_online = self._linked.get(record.serial)
+            self._linked[record.serial] = online
+            if online and was_online is False:
+                self._returned[record.serial] = self.now_s
+                with log_context(robot=record.serial):
+                    log.info("robot is back, asking for its state")
+                self.send_instant(record.serial, InstantActionType.STATE_REQUEST)
+
     # -- blockages ----------------------------------------------------------------------------
 
     def block(self, node: str, ttl_s: float | None = None, *, source: str = "api") -> Blockage:
@@ -596,6 +626,7 @@ class FleetManager:
         for serial in self.registry.sweep(now_s):
             with log_context(robot=serial):
                 log.warning("robot went silent")
+        self._track_links()
         self._check_parking()
         self._update_blockages()
         self._sync_robots()
@@ -752,7 +783,7 @@ class FleetManager:
                 del dispatch.confirms[instant_id]
             elif statuses.get(pick_id) is not ActionStatus.RUNNING:
                 del dispatch.confirms[instant_id]
-            elif self.now_s - sent_at_s >= self.settings.fleet.order_resend_s:
+            elif self.overdue(serial, sent_at_s):
                 log.warning("pick %s is still waiting, confirming it again", pick_id)
                 del dispatch.confirms[instant_id]
                 again = self.send_instant(serial, InstantActionType.CONFIRM_PICK, actionId=pick_id)
@@ -984,7 +1015,7 @@ class FleetManager:
             self._send(serial, dispatch, order, end)
             return
         reported = self._reported_update(serial, dispatch)
-        overdue = self._overdue(dispatch, reported)
+        overdue = self._overdue(serial, dispatch, reported)
         if end > dispatch.sent_end or dispatch.route_changed:
             if end < dispatch.sent_end:
                 with log_context(robot=serial):
@@ -1042,7 +1073,7 @@ class FleetManager:
             del dispatch.history[update_id]
         return held
 
-    def _overdue(self, dispatch: Dispatch, reported: int | None) -> int | None:
+    def _overdue(self, serial: str, dispatch: Dispatch, reported: int | None) -> int | None:
         """The update the robot holds when it should hold a later one by now, else ``None``.
 
         A message can be lost without the manager noticing, and nothing else would be sent
@@ -1052,7 +1083,7 @@ class FleetManager:
             return None
         if reported >= dispatch.sent.order_update_id:
             return None
-        if self.now_s - dispatch.sent_at_s < self.settings.fleet.order_resend_s:
+        if not self.overdue(serial, dispatch.sent_at_s):
             return None
         return reported
 
