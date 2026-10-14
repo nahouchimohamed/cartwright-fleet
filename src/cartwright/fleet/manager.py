@@ -207,6 +207,8 @@ class FleetManager:
         self._linked: dict[str, bool] = {}
         self._returned: dict[str, float] = {}
         """When each robot last came back after being offline."""
+        self._pauses: dict[str, tuple[bool, float]] = {}
+        """Robots an operator paused or resumed: the wanted state and when it was last sent."""
         self.policy = IdlePolicy(self)
         self._parking = sum(len(wh.stations_of(kind)) for kind in PARKING_KINDS)
         self._robots_seen = 0
@@ -460,11 +462,13 @@ class FleetManager:
     def pause(self, serial: str) -> str:
         """Stop the robot where it is (``startPause``). It keeps its order and its locks."""
         self.registry.require(serial)
+        self._pauses[serial] = (True, self.now_s)
         return self.send_instant(serial, InstantActionType.START_PAUSE)
 
     def resume(self, serial: str) -> str:
         """Let a paused robot drive on (``stopPause``)."""
         self.registry.require(serial)
+        self._pauses[serial] = (False, self.now_s)
         return self.send_instant(serial, InstantActionType.STOP_PAUSE)
 
     def cancel_order(self, serial: str) -> Task | None:
@@ -556,6 +560,22 @@ class FleetManager:
                     log.info("robot is back, asking for its state")
                 self.send_instant(record.serial, InstantActionType.STATE_REQUEST)
 
+    def _sync_pauses(self) -> None:
+        """Send ``startPause`` or ``stopPause`` again until the robot reports the wanted state."""
+        for serial in sorted(self._pauses):
+            wanted, sent_at_s = self._pauses[serial]
+            record = self.registry.get(serial)
+            if record is None or not record.online or record.state is None:
+                continue
+            if bool(record.state.paused) == wanted:
+                del self._pauses[serial]
+            elif self.overdue(serial, sent_at_s):
+                with log_context(robot=serial):
+                    log.warning("robot has not %s, asking again", "paused" if wanted else "resumed")
+                action = InstantActionType.START_PAUSE if wanted else InstantActionType.STOP_PAUSE
+                self.send_instant(serial, action)
+                self._pauses[serial] = (wanted, self.now_s)
+
     # -- blockages ----------------------------------------------------------------------------
 
     def block(self, node: str, ttl_s: float | None = None, *, source: str = "api") -> Blockage:
@@ -630,6 +650,7 @@ class FleetManager:
         self._check_parking()
         self._update_blockages()
         self._sync_robots()
+        self._sync_pauses()
         self.policy.supervise_charging()
         self.policy.send_low_robots_to_charge()
         self._allocate()

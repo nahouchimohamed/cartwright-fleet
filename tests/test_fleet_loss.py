@@ -131,3 +131,49 @@ def test_a_lost_stop_order_is_sent_again():
     assert (hub.sent, hub.dropped) == (2, 1)
     assert amr(fleet).battery < 0.95, "it did not go on until it was full"
     fleet.run_until(lambda: not held(fleet), max_ticks=10)
+
+
+def pause_run(wh, action_type, lost):
+    hub = DropActions(action_type, lost)
+    fleet = SimFleet(FleetManager(wh, settings(fleet={"park_idle": False})), hub)
+    fleet.add_robot("amr-1", "x0y0")
+    fleet.run(3)
+    return fleet, hub
+
+
+def test_a_pause_that_arrives_is_sent_once(corridor_wh):
+    fleet, hub = pause_run(corridor_wh, "startPause", 0)
+    fleet.manager.pause("amr-1")
+    fleet.run(30)
+    assert amr(fleet).paused
+    assert hub.sent == 1
+
+
+@pytest.mark.parametrize("lost", [1, 2])
+def test_a_lost_pause_is_sent_again(corridor_wh, lost):
+    fleet, hub = pause_run(corridor_wh, "startPause", lost)
+    fleet.manager.pause("amr-1")
+    fleet.run_until(lambda: amr(fleet).paused, max_ticks=60)
+    assert (hub.sent, hub.dropped) == (lost + 1, lost)
+
+
+def test_a_lost_resume_is_sent_again(corridor_wh):
+    fleet, hub = pause_run(corridor_wh, "stopPause", 1)
+    fleet.manager.pause("amr-1")
+    fleet.run(3)
+    assert amr(fleet).paused
+    fleet.manager.resume("amr-1")
+    fleet.run(3)
+    assert amr(fleet).paused, "the first stopPause is lost"
+    fleet.run_until(lambda: not amr(fleet).paused, max_ticks=60)
+    assert (hub.sent, hub.dropped) == (2, 1)
+
+
+def test_a_robot_that_someone_resumed_by_hand_is_not_paused_again(corridor_wh):
+    fleet, hub = pause_run(corridor_wh, "startPause", 0)
+    fleet.manager.pause("amr-1")
+    fleet.run(3)
+    amr(fleet).paused = False
+    fleet.run(40)
+    assert not amr(fleet).paused
+    assert hub.sent == 1

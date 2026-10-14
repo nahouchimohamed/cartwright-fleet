@@ -120,3 +120,17 @@ def test_a_long_outage_costs_about_as_much_time_as_it_lasts(demo_wh, length):
     baseline = TestResendOnReturn.delivery_time(demo_wh, FaultPlan())
     lost = TestResendOnReturn.delivery_time(demo_wh, FaultPlan([outage(6, length)]))
     assert lost <= baseline + length + 3
+
+
+def test_a_pause_sent_during_an_outage_is_applied_the_moment_the_robot_is_back(corridor_wh):
+    fleet, events = make_fleet(
+        corridor_wh,
+        {"amr-1": "x0y0"},
+        config=SLOW_RESEND,
+        faults=FaultPlan([outage(3, 14)]),
+    )
+    fleet.run(5)
+    fleet.manager.pause("amr-1")
+    fleet.run_until(lambda: fleet.hub.robot("amr-1").paused, max_ticks=40)
+    (back,) = came_back_at(events)
+    assert fleet.manager.now_s <= back + 2
