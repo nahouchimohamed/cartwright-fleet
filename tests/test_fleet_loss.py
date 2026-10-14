@@ -8,27 +8,27 @@ from cartwright.protocol.enums import Topic
 from cartwright.sim import SimFleet
 from cartwright.sim.hub import InProcessHub
 from cartwright.tasks import Task, TaskState
-from fleet_helpers import settings
+from fleet_helpers import settings, yard
 
 
-def is_confirmation(message):
-    return message.topic is Topic.INSTANT_ACTIONS and any(
-        action["actionType"] == "confirmPick" for action in message.payload["actions"]
-    )
+class DropActions(InProcessHub):
+    """Loses the first ``count`` instant actions of one kind sent to robots."""
 
-
-class DropConfirmations(InProcessHub):
-    """Loses the first ``count`` pick confirmations sent to robots."""
-
-    def __init__(self, count):
+    def __init__(self, action_type, count):
         super().__init__()
+        self.action_type = action_type
         self.count = count
         self.sent = 0
+
+    def is_wanted(self, message):
+        return message.topic is Topic.INSTANT_ACTIONS and any(
+            action["actionType"] == self.action_type for action in message.payload["actions"]
+        )
 
     def deliver(self, messages, now_s):
         kept = []
         for message in messages:
-            if is_confirmation(message):
+            if self.is_wanted(message):
                 self.sent += 1
                 if self.count > 0:
                     self.count -= 1
@@ -39,7 +39,7 @@ class DropConfirmations(InProcessHub):
 
 
 def pick_run(wh, lost, resend_s=5.0):
-    hub = DropConfirmations(lost)
+    hub = DropActions("confirmPick", lost)
     config = settings(fleet={"order_resend_s": resend_s, "park_idle": False})
     fleet = SimFleet(FleetManager(wh, config), hub)
     fleet.asked = []
@@ -77,3 +77,57 @@ def test_the_picker_is_not_asked_again_when_a_confirmation_is_sent_again(corrido
     fleet, hub, task = pick_run(corridor_wh, 1)
     fleet.run_until(lambda: task.state is TaskState.DONE, max_ticks=60)
     assert hub.sent == 2 and len(fleet.asked) == 1
+
+
+def charging_run(action_type, lost):
+    hub = DropActions(action_type, lost)
+    fleet = SimFleet(FleetManager(yard(), settings()), hub)
+    fleet.add_robot("amr-1", "x0y1", battery=0.2)
+    return fleet, hub
+
+
+def amr(fleet):
+    return fleet.hub.robot("amr-1")
+
+
+def held(fleet):
+    return fleet.manager.policy.holds("amr-1")
+
+
+def test_a_charge_order_that_arrives_is_sent_once():
+    fleet, hub = charging_run("startCharging", 0)
+    fleet.run_until(lambda: amr(fleet).charging, max_ticks=20)
+    fleet.run(30)
+    assert hub.sent == 1
+
+
+@pytest.mark.parametrize("lost", [1, 2, 3])
+def test_a_lost_charge_order_is_sent_again(lost):
+    fleet, hub = charging_run("startCharging", lost)
+    fleet.run_until(lambda: amr(fleet).charging, max_ticks=100)
+    assert (hub.sent, hub.dropped) == (lost + 1, lost)
+
+
+def test_a_robot_that_never_heard_the_charge_order_still_ends_up_charged():
+    fleet, _ = charging_run("startCharging", 2)
+    fleet.run_until(lambda: amr(fleet).charging, max_ticks=100)
+    fleet.run_until(lambda: not held(fleet), max_ticks=200)
+    assert 0.78 <= amr(fleet).battery < 0.85
+    assert not amr(fleet).charging
+
+
+def test_a_robot_that_took_the_charge_order_but_is_not_charging_is_released(monkeypatch):
+    fleet, hub = charging_run("startCharging", 0)
+    monkeypatch.setattr(amr(fleet), "_start_charging", lambda: (True, None))
+    fleet.run_until(lambda: held(fleet), max_ticks=10)
+    fleet.run_until(lambda: not held(fleet), max_ticks=30)
+    assert hub.sent == 1, "it answered, there is nothing to send again"
+
+
+def test_a_lost_stop_order_is_sent_again():
+    fleet, hub = charging_run("stopCharging", 1)
+    fleet.run_until(lambda: amr(fleet).battery >= 0.8, max_ticks=200)
+    fleet.run_until(lambda: not amr(fleet).charging, max_ticks=40)
+    assert (hub.sent, hub.dropped) == (2, 1)
+    assert amr(fleet).battery < 0.95, "it did not go on until it was full"
+    fleet.run_until(lambda: not held(fleet), max_ticks=10)

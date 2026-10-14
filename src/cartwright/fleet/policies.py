@@ -39,6 +39,8 @@ class ChargeSession:
     instant_id: str
     target: float
     """Charging stops once the battery reaches this level."""
+    sent_at_s: float
+    """When ``startCharging``, or later ``stopCharging``, was last sent."""
     seen: bool = False
     """The robot has reported ``charging`` at least once."""
     stopping: bool = False
@@ -62,10 +64,15 @@ class IdlePolicy:
         """Tell a robot standing on a charger to charge."""
         instant_id = self.manager.send_instant(serial, InstantActionType.START_CHARGING)
         target = FULL if serial in self._topping_up else self.manager.settings.battery.resume
-        self.sessions[serial] = ChargeSession(instant_id, target)
+        self.sessions[serial] = ChargeSession(instant_id, target, self.manager.now_s)
 
     def supervise_charging(self) -> None:
-        """Stop robots that charged enough and forget the ones that have finished."""
+        """Stop robots that charged enough and forget the ones that have finished.
+
+        Both ``startCharging`` and ``stopCharging`` can get lost on the way. A robot that does not
+        answer one is asked again, or it would sit on its charger with a flat battery, or keep
+        charging well past the level it was meant to stop at.
+        """
         for serial in sorted(self.sessions):
             record = self.manager.registry.get(serial)
             if record is None or record.state is None:
@@ -73,16 +80,43 @@ class IdlePolicy:
             session = self.sessions[serial]
             with log_context(robot=serial):
                 if self._refused(record, session):
-                    self._end(serial)
-                    self._retry_at[serial] = self.manager.now_s + RETRY_AFTER_S
+                    self._give_up(serial)
                 elif record.charging:
                     session.seen = True
-                    if (record.battery or 0.0) >= session.target and not session.stopping:
-                        session.stopping = True
-                        self.manager.send_instant(serial, InstantActionType.STOP_CHARGING)
-                        log.info("charged to %.0f%%", (record.battery or 0.0) * 100)
+                    self._stop_when_full(serial, record, session)
                 elif session.seen:
                     self._end(serial)
+                elif record.online and self.manager.overdue(serial, session.sent_at_s):
+                    self._ask_to_start_again(serial, record, session)
+
+    def _stop_when_full(self, serial: str, record: RobotRecord, session: ChargeSession) -> None:
+        if not session.stopping:
+            if (record.battery or 0.0) < session.target:
+                return
+            log.info("charged to %.0f%%", (record.battery or 0.0) * 100)
+            session.stopping = True
+        elif not (record.online and self.manager.overdue(serial, session.sent_at_s)):
+            return
+        else:
+            log.warning("robot is still charging, asking it to stop again")
+        self.manager.send_instant(serial, InstantActionType.STOP_CHARGING)
+        session.sent_at_s = self.manager.now_s
+
+    def _ask_to_start_again(self, serial: str, record: RobotRecord, session: ChargeSession) -> None:
+        assert record.state is not None
+        answers = {item.action_id: item.action_status for item in record.state.action_states}
+        answer = answers.get(session.instant_id)
+        if answer is None:
+            log.warning("robot has not started charging, asking again")
+            session.instant_id = self.manager.send_instant(serial, InstantActionType.START_CHARGING)
+            session.sent_at_s = self.manager.now_s
+        elif answer is ActionStatus.FINISHED:
+            log.warning("robot took the charge order but is not charging")
+            self._give_up(serial)
+
+    def _give_up(self, serial: str) -> None:
+        self._end(serial)
+        self._retry_at[serial] = self.manager.now_s + RETRY_AFTER_S
 
     def _end(self, serial: str) -> None:
         del self.sessions[serial]
