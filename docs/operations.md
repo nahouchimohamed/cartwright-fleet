@@ -76,6 +76,8 @@ log:
 | `fleet.allocation_window` | `32` | How many queued tasks the allocator looks at per tick. |
 | `fleet.park_idle` | `true` | Send idle robots to a free standby cell. |
 | `fleet.order_resend_s` | `8.0` | How long a robot may take to report an order or update before it is sent again. |
+| `fleet.stuck_warning_s` | `30.0` | A robot with an order that makes no progress for this long is reported stuck (warning). |
+| `fleet.stuck_critical_s` | `120.0` | The warning becomes critical after this long. Must be above `stuck_warning_s`. |
 | `traffic.lookahead` | `4` | Nodes ahead of a robot that are locked and released (1 to 16). |
 | `traffic.side_step_depth` | `6` | How far from its node a robot may step aside to break a deadlock (1 to 20). |
 | `traffic.replan_after` | `3` | Ticks behind a parked robot before a route around it is looked for. |

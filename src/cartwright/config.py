@@ -47,6 +47,16 @@ class FleetConfig(_Section):
     park_idle: bool = True
     order_resend_s: float = Field(8.0, gt=0)
     """Seconds to wait for a robot to report an order before the same order is sent again."""
+    stuck_warning_s: float = Field(30.0, gt=0)
+    """Seconds a robot with an order may go without progress before a warning is raised."""
+    stuck_critical_s: float = Field(120.0, gt=0)
+    """Seconds without progress before that warning becomes critical."""
+
+    @model_validator(mode="after")
+    def _critical_after_warning(self) -> FleetConfig:
+        if self.stuck_critical_s <= self.stuck_warning_s:
+            raise ValueError("stuck_critical_s must be greater than stuck_warning_s")
+        return self
 
 
 class TrafficConfig(_Section):

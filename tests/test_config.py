@@ -111,3 +111,15 @@ def test_the_wms_secret_comes_from_the_environment():
 def test_an_unusable_wms_section_is_refused(env, message):
     with pytest.raises(ConfigError, match=message):
         load_settings(env=env)
+
+
+def test_a_robot_is_reported_stuck_after_thirty_seconds_and_critical_after_two_minutes():
+    fleet = Settings().fleet
+    assert (fleet.stuck_warning_s, fleet.stuck_critical_s) == (30.0, 120.0)
+
+
+def test_the_critical_level_must_come_after_the_warning():
+    env = {"CARTWRIGHT_FLEET__STUCK_WARNING_S": "60", "CARTWRIGHT_FLEET__STUCK_CRITICAL_S": "60"}
+    with pytest.raises(ConfigError) as info:
+        load_settings(env=env)
+    assert "stuck_critical_s must be greater than stuck_warning_s" in info.value.errors[0]
