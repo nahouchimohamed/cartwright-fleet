@@ -95,6 +95,35 @@ class BlockageExpired(Event):
     """True when it was cleared by hand before it ran out."""
 
 
+@dataclass(frozen=True, slots=True)
+class RobotStuck(Event):
+    """A robot with an order has made no progress for a while.
+
+    One event comes when the warning threshold is passed and another when the robot has been
+    stuck long enough to be critical, so ``level`` only goes up until :class:`RobotRecovered`.
+    """
+
+    serial: str
+    task_id: str
+    level: str
+    """``warning`` or ``critical``."""
+    reason: str
+    """``offline``, ``error``, ``obstacle``, ``closed_node``, ``blocked`` or ``no_progress``."""
+    stuck_s: float
+    """Seconds since the robot last made progress."""
+    node: str | None = None
+    detail: str | None = None
+    """What the reason points at: the error the robot reported, a node, or another robot."""
+
+
+@dataclass(frozen=True, slots=True)
+class RobotRecovered(Event):
+    """A robot that was reported stuck moves again, or no longer has the order."""
+
+    serial: str
+    stuck_s: float
+
+
 Handler = Callable[[Any], None]
 
 

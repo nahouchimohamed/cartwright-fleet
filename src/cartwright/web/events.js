@@ -5,6 +5,24 @@ export function clockLabel(seconds) {
   return `${Math.round(seconds)} s`;
 }
 
+function stuckReason(event) {
+  const detail = event.detail ? ` (${event.detail})` : "";
+  switch (event.reason) {
+    case "offline":
+      return `not reporting${event.node ? `, last seen at ${event.node}` : ""}`;
+    case "error":
+      return `reports an error${detail}`;
+    case "obstacle":
+      return `something is in its way${detail}`;
+    case "closed_node":
+      return `${event.detail} ahead is closed`;
+    case "blocked":
+      return `waiting for ${event.detail}`;
+    default:
+      return `no progress for ${Math.round(event.stuck_s)} s`;
+  }
+}
+
 export function describe(event) {
   switch (event.kind) {
     case "task_state_changed": {
@@ -31,6 +49,10 @@ export function describe(event) {
     }
     case "blockage_expired":
       return event.removed ? `${event.node} reopened by an operator` : `${event.node} open again`;
+    case "robot_stuck":
+      return `${event.serial} is stuck (${event.level}) on ${event.task_id}: ${stuckReason(event)}`;
+    case "robot_recovered":
+      return `${event.serial} is moving again after ${Math.round(event.stuck_s)} s`;
     default:
       return event.kind.replaceAll("_", " ");
   }

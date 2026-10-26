@@ -103,6 +103,63 @@ def test_a_node_opens_again_by_itself_or_by_hand():
     )
 
 
+@pytest.mark.parametrize(
+    ("reason", "detail", "node", "expected"),
+    [
+        (
+            "offline",
+            None,
+            "x4y2",
+            "amr-03 is stuck (critical) on t-00007: not reporting, last seen at x4y2",
+        ),
+        (
+            "error",
+            "motor fault",
+            "x4y2",
+            "amr-03 is stuck (critical) on t-00007: reports an error (motor fault)",
+        ),
+        (
+            "obstacle",
+            "box in the aisle",
+            "x4y2",
+            "amr-03 is stuck (critical) on t-00007: something is in its way (box in the aisle)",
+        ),
+        (
+            "closed_node",
+            "x5y2",
+            "x4y2",
+            "amr-03 is stuck (critical) on t-00007: x5y2 ahead is closed",
+        ),
+        ("blocked", "amr-05", "x4y2", "amr-03 is stuck (critical) on t-00007: waiting for amr-05"),
+        (
+            "no_progress",
+            None,
+            "x4y2",
+            "amr-03 is stuck (critical) on t-00007: no progress for 125 s",
+        ),
+    ],
+)
+def test_a_stuck_robot_says_why(reason, detail, node, expected):
+    event = {
+        "kind": "robot_stuck",
+        "at_s": 130.0,
+        "serial": "amr-03",
+        "task_id": "t-00007",
+        "level": "critical",
+        "reason": reason,
+        "stuck_s": 125.0,
+        "node": node,
+        "detail": detail,
+    }
+    assert run_js(f"return events.describe({json.dumps(event)});") == expected
+
+
+def test_a_robot_that_moves_again_says_for_how_long_it_was_stuck():
+    event = {"kind": "robot_recovered", "at_s": 160.0, "serial": "amr-03", "stuck_s": 37.6}
+    text = run_js(f"return events.describe({json.dumps(event)});")
+    assert text == "amr-03 is moving again after 38 s"
+
+
 def test_an_unknown_event_is_worded_from_its_kind():
     text = run_js('return events.describe({ kind: "robot_got_lost", at_s: 0 });')
     assert text == "robot got lost"
