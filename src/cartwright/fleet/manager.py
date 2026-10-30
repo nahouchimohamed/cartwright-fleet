@@ -28,6 +28,7 @@ from cartwright.events import (
     TaskPriorityChanged,
     TaskStateChanged,
 )
+from cartwright.fleet.health import StuckWatch
 from cartwright.fleet.orders import (
     DEFAULT_MANUFACTURER,
     OrderBuilder,
@@ -210,6 +211,7 @@ class FleetManager:
         self._pauses: dict[str, tuple[bool, float]] = {}
         """Robots an operator paused or resumed: the wanted state and when it was last sent."""
         self.policy = IdlePolicy(self)
+        self.health = StuckWatch(self)
         self._parking = sum(len(wh.stations_of(kind)) for kind in PARKING_KINDS)
         self._robots_seen = 0
 
@@ -651,6 +653,7 @@ class FleetManager:
         self._update_blockages()
         self._sync_robots()
         self._sync_pauses()
+        self.health.check()
         self.policy.supervise_charging()
         self.policy.send_low_robots_to_charge()
         self._allocate()

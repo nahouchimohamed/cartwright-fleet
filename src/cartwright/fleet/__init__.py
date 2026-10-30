@@ -1,5 +1,6 @@
 """Fleet core: robot registry, order building and the dispatch loop."""
 
+from cartwright.fleet.health import Stuck, StuckWatch
 from cartwright.fleet.manager import (
     ClaimRejected,
     DuplicateTask,
@@ -35,6 +36,8 @@ __all__ = [
     "RobotRecord",
     "RobotRegistry",
     "StateUpdate",
+    "Stuck",
+    "StuckWatch",
     "TaskFinished",
     "TaskRejected",
     "UnknownRobot",
