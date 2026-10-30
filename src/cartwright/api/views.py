@@ -20,6 +20,16 @@ class RobotError(BaseModel):
     description: str | None
 
 
+class StuckOut(BaseModel):
+    level: str
+    """``warning`` or ``critical``."""
+    reason: str
+    """``offline``, ``error``, ``obstacle``, ``closed_node``, ``blocked`` or ``no_progress``."""
+    since_s: float
+    """When the robot last made progress."""
+    detail: str | None
+
+
 class RobotOut(BaseModel):
     serial: str
     status: str
@@ -33,6 +43,8 @@ class RobotOut(BaseModel):
     task_id: str | None
     order_id: str | None
     errors: list[RobotError]
+    stuck: StuckOut | None
+    """Set while the robot has an order and is not getting anywhere."""
     last_seen_s: float | None
     capabilities: CapabilitiesOut
 
@@ -41,6 +53,7 @@ def robot_view(manager: FleetManager, record: RobotRecord) -> RobotOut:
     task = manager.task_of(record.serial)
     state = record.state
     caps = record.capabilities
+    stuck = manager.health.stuck().get(record.serial)
     return RobotOut(
         serial=record.serial,
         status=manager.robot_status(record.serial),
@@ -57,6 +70,16 @@ def robot_view(manager: FleetManager, record: RobotRecord) -> RobotOut:
             )
             for e in (state.errors if state else [])
         ],
+        stuck=(
+            StuckOut(
+                level=stuck.level,
+                reason=stuck.reason,
+                since_s=stuck.since_s,
+                detail=stuck.detail,
+            )
+            if stuck
+            else None
+        ),
         last_seen_s=record.last_seen_s,
         capabilities=CapabilitiesOut(
             totes=caps.totes, max_payload_kg=caps.max_payload_kg, classes=sorted(caps.classes)

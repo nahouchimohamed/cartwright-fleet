@@ -6,6 +6,7 @@ from cartwright.tasks import TaskState
 from fleet_helpers import OrderAudit, run_audited, settings
 
 NO_PARKING = settings(fleet={"park_idle": False})
+QUICK_ALARM = settings(fleet={"park_idle": False, "stuck_warning_s": 5, "stuck_critical_s": 15})
 CLAIM_MODE = settings(fleet={"dispatch": "claim", "park_idle": False})
 
 TRANSPORT = {"kind": "TRANSPORT", "pickup": "x2y0", "dropoff": "x6y0"}
@@ -30,6 +31,7 @@ def test_robots_are_listed_with_their_state(corridor_wh):
     assert first["charging"] is False and first["driving"] is False
     assert 0.9 <= first["battery"] <= 1.0
     assert first["task_id"] is None and first["order_id"] is None and first["errors"] == []
+    assert first["stuck"] is None
     assert first["capabilities"] == {"totes": 1, "max_payload_kg": 25.0, "classes": ["amr"]}
 
 
@@ -160,3 +162,21 @@ def test_reading_needs_no_more_than_the_read_scope(corridor_wh):
         allowed = client.post("/v1/robots/amr-1/pause", headers={"X-API-Key": dispatch})
     assert listing.status_code == 200 and denied.status_code == 403
     assert allowed.status_code == 202
+
+
+def test_a_robot_that_is_not_getting_anywhere_is_marked_stuck(corridor_wh):
+    robots = {"amr-1": "x0y0", "amr-2": "x6y0"}
+    with api(corridor_wh, robots, config=QUICK_ALARM) as (client, fleet, _):
+        client.post("/v1/tasks", json=TRANSPORT)
+        fleet.run(2)
+        fleet.hub.robot("amr-1").inject(
+            Fault(tick=1, serial="amr-1", kind=FaultKind.FATAL, duration=30)
+        )
+        fleet.run_until(lambda: bool(fleet.manager.health.stuck()), max_ticks=30)
+        busy = client.get("/v1/robots/amr-1").json()
+        listed = {r["serial"]: r["stuck"] for r in client.get("/v1/robots").json()["items"]}
+    assert busy["stuck"]["level"] == "warning" and busy["stuck"]["reason"] == "error"
+    assert busy["stuck"]["detail"] == "injected fatal fault"
+    assert busy["stuck"]["since_s"] < fleet.manager.now_s
+    assert listed["amr-2"] is None
+    assert listed["amr-1"] == busy["stuck"]

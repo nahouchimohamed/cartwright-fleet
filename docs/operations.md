@@ -133,7 +133,7 @@ Every response carries an `X-Request-ID`, which is also in the log lines for tha
 | `GET /v1/map/blocks` | read | The nodes that are closed for now, who closed them and until when. |
 | `POST /v1/map/blocks` | dispatch | Close a node: `{"node": "x4y0", "ttl_s": 600}`. Without `ttl_s` it stays closed. |
 | `DELETE /v1/map/blocks/{node}` | dispatch | Open a node again. |
-| `GET /v1/robots`, `/v1/robots/{serial}` | read | Status, node, battery, current task, errors. |
+| `GET /v1/robots`, `/v1/robots/{serial}` | read | Status, node, battery, current task, errors, and `stuck` while the robot has an order and is not getting anywhere. |
 | `POST /v1/robots/{serial}/pause`, `/resume` | dispatch | Stop a robot where it is, or let it go on. |
 | `POST /v1/robots/{serial}/cancel-order` | dispatch | Take the order away; its task is queued again. |
 | `POST /v1/robots/{serial}/claim` | dispatch | Give a queued task to this robot (`fleet.dispatch: claim`). |
