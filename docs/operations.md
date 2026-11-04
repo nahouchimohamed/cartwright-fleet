@@ -238,6 +238,8 @@ the last tick raised an error.
 | `cartwright_robots` | gauge | `status` |
 | `cartwright_robot_battery_ratio` | gauge | `serial` |
 | `cartwright_robot_links` | gauge | |
+| `cartwright_robots_stuck` | gauge | `level` |
+| `cartwright_robot_stuck_total` | counter | `level`, `reason` |
 | `cartwright_dashboard_clients` | gauge | |
 | `cartwright_deadlocks_total` | counter | `outcome` |
 | `cartwright_picks_requested_total`, `cartwright_picks_confirmed_total` | counter | |
@@ -260,7 +262,7 @@ first seen). An unresolved cycle often clears by itself once other robots move, 
 rising steadily, not for single increments.
 
 Useful to alert on: `cartwright_webhook_queue{state="dead"} > 0`, `cartwright_robots{status="offline"}`
-staying above zero, a steady rise of `cartwright_deadlocks_total{outcome="unresolved"}`, and
+staying above zero, `cartwright_robots_stuck{level="critical"} > 0`, a steady rise of `cartwright_deadlocks_total{outcome="unresolved"}`, and
 `/readyz`.
 
 ## Data
