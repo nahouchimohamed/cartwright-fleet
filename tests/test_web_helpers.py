@@ -21,7 +21,7 @@ def run_js(body: str) -> object:
     """Run ``body`` as a module with the dashboard's modules imported, return what it printed."""
     imports = "\n".join(
         f"import * as {name} from {json.dumps((WEB_DIR / f'{name}.js').as_uri())};"
-        for name in ("blocks", "events", "map", "tasks")
+        for name in ("blocks", "events", "map", "robots", "tasks")
     )
     run = f"const out = await (async () => {{ {body} }})();"
     source = f"{imports}\n{run}\nconsole.log(JSON.stringify(out));"
@@ -158,6 +158,28 @@ def test_a_robot_that_moves_again_says_for_how_long_it_was_stuck():
     event = {"kind": "robot_recovered", "at_s": 160.0, "serial": "amr-03", "stuck_s": 37.6}
     text = run_js(f"return events.describe({json.dumps(event)});")
     assert text == "amr-03 is moving again after 38 s"
+
+
+def test_a_robot_that_is_fine_has_no_badge():
+    assert run_js('return robots.stuckNote({ serial: "amr-01", stuck: null });') is None
+    assert run_js('return robots.stuckNote({ serial: "amr-01" });') is None
+
+
+def test_a_slow_robot_and_a_stuck_one_get_different_badges():
+    robot = {
+        "serial": "amr-01",
+        "node": "x4y2",
+        "stuck": {"level": "warning", "reason": "blocked", "since_s": 12.0, "detail": "amr-02"},
+    }
+    warning = run_js(f"return robots.stuckNote({json.dumps(robot)});")
+    assert warning == {"level": "warning", "label": "slow", "text": "waiting for amr-02"}
+    robot["stuck"].update(level="critical", reason="offline", detail=None)
+    critical = run_js(f"return robots.stuckNote({json.dumps(robot)});")
+    assert critical == {
+        "level": "critical",
+        "label": "stuck",
+        "text": "not reporting, last seen at x4y2",
+    }
 
 
 def test_an_unknown_event_is_worded_from_its_kind():

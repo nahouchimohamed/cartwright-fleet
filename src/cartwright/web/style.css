@@ -176,6 +176,16 @@ table.tasks { width: 100%; border-collapse: collapse; }
 .status-charging { color: var(--ok); }
 .status-error { color: var(--bad); }
 .status-offline { color: var(--muted); }
+.stuck {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.stuck-warning { background: var(--warn); }
+.stuck-critical { background: var(--bad); }
 
 .battery {
   display: inline-block;

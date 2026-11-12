@@ -5,21 +5,22 @@ export function clockLabel(seconds) {
   return `${Math.round(seconds)} s`;
 }
 
-function stuckReason(event) {
-  const detail = event.detail ? ` (${event.detail})` : "";
-  switch (event.reason) {
+// Why a robot is stuck, from a robot_stuck event or the stuck part of a robot.
+export function stuckReason(info) {
+  const detail = info.detail ? ` (${info.detail})` : "";
+  switch (info.reason) {
     case "offline":
-      return `not reporting${event.node ? `, last seen at ${event.node}` : ""}`;
+      return `not reporting${info.node ? `, last seen at ${info.node}` : ""}`;
     case "error":
       return `reports an error${detail}`;
     case "obstacle":
       return `something is in its way${detail}`;
     case "closed_node":
-      return `${event.detail} ahead is closed`;
+      return `${info.detail} ahead is closed`;
     case "blocked":
-      return `waiting for ${event.detail}`;
+      return `waiting for ${info.detail}`;
     default:
-      return `no progress for ${Math.round(event.stuck_s)} s`;
+      return info.stuck_s == null ? "no progress" : `no progress for ${Math.round(info.stuck_s)} s`;
   }
 }
 
