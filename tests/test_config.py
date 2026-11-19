@@ -123,3 +123,19 @@ def test_the_critical_level_must_come_after_the_warning():
     with pytest.raises(ConfigError) as info:
         load_settings(env=env)
     assert "stuck_critical_s must be greater than stuck_warning_s" in info.value.errors[0]
+
+
+def test_a_robot_is_quarantined_after_three_fatal_errors_in_fifteen_minutes():
+    fleet = Settings().fleet
+    assert (fleet.quarantine_after, fleet.quarantine_window_s) == (3, 900.0)
+
+
+def test_quarantine_can_be_switched_off():
+    settings = load_settings(env={"CARTWRIGHT_FLEET__QUARANTINE_AFTER": "0"})
+    assert settings.fleet.quarantine_after == 0
+
+
+def test_a_negative_quarantine_count_is_refused():
+    with pytest.raises(ConfigError) as info:
+        load_settings(env={"CARTWRIGHT_FLEET__QUARANTINE_AFTER": "-1"})
+    assert info.value.errors[0].startswith("fleet.quarantine_after")

@@ -51,6 +51,9 @@ class FleetConfig(_Section):
     """Seconds a robot with an order may go without progress before a warning is raised."""
     stuck_critical_s: float = Field(120.0, gt=0)
     """Seconds without progress before that warning becomes critical."""
+    quarantine_after: int = Field(3, ge=0)
+    """Fatal errors within ``quarantine_window_s`` that take a robot out of service. 0 is never."""
+    quarantine_window_s: float = Field(900.0, gt=0)
 
     @model_validator(mode="after")
     def _critical_after_warning(self) -> FleetConfig:

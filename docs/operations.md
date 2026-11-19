@@ -78,6 +78,8 @@ log:
 | `fleet.order_resend_s` | `8.0` | How long a robot may take to report an order or update before it is sent again. |
 | `fleet.stuck_warning_s` | `30.0` | A robot with an order that makes no progress for this long is reported stuck (warning). |
 | `fleet.stuck_critical_s` | `120.0` | The warning becomes critical after this long. Must be above `stuck_warning_s`. |
+| `fleet.quarantine_after` | `3` | A robot that reports this many fatal errors within `quarantine_window_s` is taken out of service. `0` never does. |
+| `fleet.quarantine_window_s` | `900.0` | The time those fatal errors have to fall in. |
 | `traffic.lookahead` | `4` | Nodes ahead of a robot that are locked and released (1 to 16). |
 | `traffic.side_step_depth` | `6` | How far from its node a robot may step aside to break a deadlock (1 to 20). |
 | `traffic.replan_after` | `3` | Ticks behind a parked robot before a route around it is looked for. |
