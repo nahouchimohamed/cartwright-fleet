@@ -124,6 +124,25 @@ class RobotRecovered(Event):
     stuck_s: float
 
 
+@dataclass(frozen=True, slots=True)
+class RobotQuarantined(Event):
+    """A robot is out of service: it is given no more work until someone releases it."""
+
+    serial: str
+    reason: str
+    """``faults`` after repeated fatal errors, ``operator`` when someone did it by hand."""
+    faults: int = 0
+    """The fatal errors counted in the window, for ``faults``."""
+
+
+@dataclass(frozen=True, slots=True)
+class RobotReleased(Event):
+    """A quarantined robot may be given work again."""
+
+    serial: str
+    quarantined_s: float
+
+
 Handler = Callable[[Any], None]
 
 

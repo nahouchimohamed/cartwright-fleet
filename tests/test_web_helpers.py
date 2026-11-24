@@ -182,6 +182,26 @@ def test_a_slow_robot_and_a_stuck_one_get_different_badges():
     }
 
 
+def test_a_quarantine_says_whether_the_faults_or_an_operator_caused_it():
+    base = {"kind": "robot_quarantined", "at_s": 1.0, "serial": "amr-03"}
+    faults = run_js(
+        f"return events.describe({json.dumps({**base, 'reason': 'faults', 'faults': 3})});"
+    )
+    assert faults == "amr-03 taken out of service after 3 fatal errors"
+    operator = run_js(f"return events.describe({json.dumps({**base, 'reason': 'operator'})});")
+    assert operator == "amr-03 taken out of service by an operator"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [(45, "45 s"), (119, "119 s"), (120, "2 min"), (3000, "50 min"), (7200, "2 h"), (30000, "8 h")],
+)
+def test_a_release_says_how_long_the_robot_was_out(seconds, expected):
+    event = {"kind": "robot_released", "at_s": 1.0, "serial": "amr-03", "quarantined_s": seconds}
+    text = run_js(f"return events.describe({json.dumps(event)});")
+    assert text == f"amr-03 back in service after {expected}"
+
+
 def test_an_unknown_event_is_worded_from_its_kind():
     text = run_js('return events.describe({ kind: "robot_got_lost", at_s: 0 });')
     assert text == "robot got lost"

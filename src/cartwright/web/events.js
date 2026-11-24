@@ -24,6 +24,13 @@ export function stuckReason(info) {
   }
 }
 
+// "45 s", "12 min" or "3 h".
+export function span(seconds) {
+  if (seconds < 120) return `${Math.round(seconds)} s`;
+  if (seconds < 7200) return `${Math.round(seconds / 60)} min`;
+  return `${Math.round(seconds / 3600)} h`;
+}
+
 export function describe(event) {
   switch (event.kind) {
     case "task_state_changed": {
@@ -54,6 +61,12 @@ export function describe(event) {
       return `${event.serial} is stuck (${event.level}) on ${event.task_id}: ${stuckReason(event)}`;
     case "robot_recovered":
       return `${event.serial} is moving again after ${Math.round(event.stuck_s)} s`;
+    case "robot_quarantined":
+      return event.reason === "operator"
+        ? `${event.serial} taken out of service by an operator`
+        : `${event.serial} taken out of service after ${event.faults} fatal errors`;
+    case "robot_released":
+      return `${event.serial} back in service after ${span(event.quarantined_s)}`;
     default:
       return event.kind.replaceAll("_", " ");
   }
