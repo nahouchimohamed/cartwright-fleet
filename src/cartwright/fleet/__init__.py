@@ -21,6 +21,7 @@ from cartwright.fleet.orders import (
 )
 from cartwright.fleet.outbound import Outbound
 from cartwright.fleet.policies import IdlePolicy
+from cartwright.fleet.quarantine import Quarantine, QuarantineBook
 from cartwright.fleet.registry import RobotRecord, RobotRegistry, StateUpdate, UnknownRobot
 
 __all__ = [
@@ -32,6 +33,8 @@ __all__ = [
     "OrderBuildError",
     "OrderBuilder",
     "Outbound",
+    "Quarantine",
+    "QuarantineBook",
     "RestoreSummary",
     "RobotRecord",
     "RobotRegistry",

@@ -38,6 +38,7 @@ from cartwright.fleet.orders import (
 )
 from cartwright.fleet.outbound import Outbound
 from cartwright.fleet.policies import IdlePolicy
+from cartwright.fleet.quarantine import OPERATOR, Quarantine, QuarantineBook
 from cartwright.fleet.registry import RobotRecord, RobotRegistry
 from cartwright.logging import get_logger, log_context
 from cartwright.map import MapError, Warehouse
@@ -212,6 +213,7 @@ class FleetManager:
         """Robots an operator paused or resumed: the wanted state and when it was last sent."""
         self.policy = IdlePolicy(self)
         self.health = StuckWatch(self)
+        self.quarantine = QuarantineBook(self)
         self._parking = sum(len(wh.stations_of(kind)) for kind in PARKING_KINDS)
         self._robots_seen = 0
 
@@ -473,6 +475,16 @@ class FleetManager:
         self._pauses[serial] = (False, self.now_s)
         return self.send_instant(serial, InstantActionType.STOP_PAUSE)
 
+    def quarantine_robot(self, serial: str) -> Quarantine:
+        """Take a robot out of service: it is given no new work until :meth:`release_robot`."""
+        self.registry.require(serial)
+        return self.quarantine.hold(serial, OPERATOR)
+
+    def release_robot(self, serial: str) -> bool:
+        """Put a quarantined robot back in service. False when it was not quarantined."""
+        self.registry.require(serial)
+        return self.quarantine.release(serial)
+
     def cancel_order(self, serial: str) -> Task | None:
         """Take the order away from ``serial``. Its task goes back to the queue.
 
@@ -654,6 +666,7 @@ class FleetManager:
         self._sync_robots()
         self._sync_pauses()
         self.health.check()
+        self.quarantine.check()
         self.policy.supervise_charging()
         self.policy.send_low_robots_to_charge()
         self._allocate()
@@ -842,10 +855,15 @@ class FleetManager:
     # -- allocation ---------------------------------------------------------------------------
 
     def idle_robots(self) -> list[RobotRecord]:
-        """Robots that can take work: connected, tracked, done with their order, not charging."""
+        """Robots that can take work: connected, tracked, done with their order, not charging.
+
+        A quarantined robot is none of them.
+        """
         found = []
         for record in self.registry.online():
             if record.state is None or record.serial in self._dispatch:
+                continue
+            if record.serial in self.quarantine:
                 continue
             if self.policy.holds(record.serial) or record.charging:
                 continue
@@ -1139,6 +1157,8 @@ class FleetManager:
             return "offline"
         if record.fatal_error:
             return "error"
+        if serial in self.quarantine:
+            return "quarantined"
         if serial in self._dispatch:
             return "working"
         if record.charging or self.policy.holds(serial):

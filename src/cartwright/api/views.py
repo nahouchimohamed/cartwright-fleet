@@ -33,7 +33,7 @@ class StuckOut(BaseModel):
 class RobotOut(BaseModel):
     serial: str
     status: str
-    """``idle``, ``working``, ``charging``, ``error`` or ``offline``."""
+    """``idle``, ``working``, ``charging``, ``error``, ``quarantined`` or ``offline``."""
     online: bool
     node: str | None
     battery: float | None

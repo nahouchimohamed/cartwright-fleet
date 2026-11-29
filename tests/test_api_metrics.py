@@ -139,3 +139,16 @@ def test_stuck_robots_are_counted_and_listed_by_level(corridor_wh):
     assert 'cartwright_robots_stuck{level="critical"} 1' in critical
     assert 'cartwright_robot_stuck_total{level="warning",reason="error"} 1' in critical
     assert 'cartwright_robot_stuck_total{level="critical",reason="error"} 1' in critical
+
+
+def test_quarantined_robots_have_their_own_status(corridor_wh):
+    with running_api(corridor_wh, {"amr-1": "x0y0", "amr-2": "x6y0"}, config=NO_PARKING) as (
+        client,
+        fleet,
+        _,
+    ):
+        fleet.run(2)
+        fleet.manager.quarantine_robot("amr-1")
+        lines = scrape(client)
+    assert 'cartwright_robots{status="quarantined"} 1' in lines
+    assert 'cartwright_robots{status="idle"} 1' in lines

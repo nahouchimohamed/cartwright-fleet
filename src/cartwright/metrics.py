@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 _NAME = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
 _LABEL = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
-ROBOT_STATUSES = ("idle", "working", "charging", "error", "offline")
+ROBOT_STATUSES = ("idle", "working", "charging", "error", "quarantined", "offline")
 STUCK_LEVELS = ("warning", "critical")
 
 

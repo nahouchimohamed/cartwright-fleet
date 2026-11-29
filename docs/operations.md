@@ -257,7 +257,7 @@ the last tick raised an error.
 Logs go to stderr, one JSON object per line with `ts`, `level`, `logger`, `msg` and, where known,
 `request_id`, `robot` and `task`. `log.format: text` gives a readable line instead.
 
-A robot's `status` is `offline`, `error`, `working`, `charging` or `idle`. For
+A robot's `status` is `offline`, `error`, `quarantined`, `working`, `charging` or `idle`. For
 `cartwright_deadlocks_total`, `outcome` is `detected` (a cycle of robots waiting on each other),
 `resolved` (a robot stepped aside) or `unresolved` (no robot could step aside when the cycle was
 first seen). An unresolved cycle often clears by itself once other robots move, so look for it
