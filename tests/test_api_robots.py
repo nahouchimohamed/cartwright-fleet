@@ -1,6 +1,6 @@
 from api_helpers import running_api
 from cartwright.api.auth import KeyBook
-from cartwright.sim import Fault, FaultKind
+from cartwright.sim import Fault, FaultKind, FaultPlan
 from cartwright.store import SqliteStore
 from cartwright.tasks import TaskState
 from fleet_helpers import OrderAudit, run_audited, settings
@@ -94,7 +94,7 @@ def test_pause_and_resume_reach_the_robot(corridor_wh):
 
 def test_controls_reject_unknown_robots(corridor_wh):
     with api(corridor_wh) as (client, _, _):
-        for action in ("pause", "resume", "cancel-order"):
+        for action in ("pause", "resume", "cancel-order", "quarantine", "release-quarantine"):
             response = client.post(f"/v1/robots/amr-9/{action}")
             assert response.status_code == 404, action
         claim = client.post("/v1/robots/amr-9/claim", json={"task_id": "t-1"})
@@ -180,3 +180,50 @@ def test_a_robot_that_is_not_getting_anywhere_is_marked_stuck(corridor_wh):
     assert busy["stuck"]["since_s"] < fleet.manager.now_s
     assert listed["amr-2"] is None
     assert listed["amr-1"] == busy["stuck"]
+
+
+def test_an_operator_can_quarantine_a_robot_and_release_it(corridor_wh):
+    with api(corridor_wh, {"amr-1": "x0y0", "amr-2": "x6y0"}) as (client, fleet, _):
+        fleet.run(2)
+        held = client.post("/v1/robots/amr-1/quarantine")
+        client.post("/v1/tasks", json=TRANSPORT)
+        fleet.run_until(
+            lambda: fleet.manager.task("t-00001").state is TaskState.DONE, max_ticks=100
+        )
+        task = client.get("/v1/tasks/t-00001").json()
+        listed = {r["serial"]: r for r in client.get("/v1/robots").json()["items"]}
+        released = client.post("/v1/robots/amr-1/release-quarantine")
+    assert held.status_code == 200 and held.json()["status"] == "quarantined"
+    assert held.json()["quarantine"]["reason"] == "operator"
+    assert held.json()["quarantine"]["faults"] == 0
+    assert task["robot"] == "amr-2"
+    assert listed["amr-1"]["quarantine"] is not None and listed["amr-2"]["quarantine"] is None
+    assert released.status_code == 200 and released.json()["quarantine"] is None
+    assert released.json()["status"] == "idle"
+
+
+def test_quarantining_twice_is_harmless(corridor_wh):
+    with api(corridor_wh, {"amr-1": "x0y0"}) as (client, fleet, _):
+        fleet.run(2)
+        first = client.post("/v1/robots/amr-1/quarantine").json()
+        fleet.run(3)
+        second = client.post("/v1/robots/amr-1/quarantine").json()
+    assert first["quarantine"] == second["quarantine"]
+
+
+def test_releasing_a_robot_that_is_not_quarantined_is_a_conflict(corridor_wh):
+    with api(corridor_wh, {"amr-1": "x0y0"}) as (client, fleet, _):
+        fleet.run(2)
+        response = client.post("/v1/robots/amr-1/release-quarantine")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "not_quarantined"
+
+
+def test_a_robot_that_keeps_failing_is_quarantined_and_says_why(corridor_wh):
+    plan = FaultPlan([Fault(t, "amr-1", FaultKind.FATAL, 3) for t in (3, 10, 17)])
+    with api(corridor_wh, {"amr-1": "x0y0"}) as (client, fleet, _):
+        fleet.faults = plan
+        fleet.run(30)
+        body = client.get("/v1/robots/amr-1").json()
+    assert body["status"] == "quarantined"
+    assert body["quarantine"]["reason"] == "faults" and body["quarantine"]["faults"] == 3

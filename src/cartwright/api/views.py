@@ -30,6 +30,13 @@ class StuckOut(BaseModel):
     detail: str | None
 
 
+class QuarantineOut(BaseModel):
+    since_s: float
+    reason: str
+    """``faults`` after repeated fatal errors, ``operator`` when someone did it by hand."""
+    faults: int
+
+
 class RobotOut(BaseModel):
     serial: str
     status: str
@@ -45,6 +52,8 @@ class RobotOut(BaseModel):
     errors: list[RobotError]
     stuck: StuckOut | None
     """Set while the robot has an order and is not getting anywhere."""
+    quarantine: QuarantineOut | None
+    """Set while the robot is out of service and gets no new work."""
     last_seen_s: float | None
     capabilities: CapabilitiesOut
 
@@ -54,6 +63,7 @@ def robot_view(manager: FleetManager, record: RobotRecord) -> RobotOut:
     state = record.state
     caps = record.capabilities
     stuck = manager.health.stuck().get(record.serial)
+    quarantine = manager.quarantine.get(record.serial)
     return RobotOut(
         serial=record.serial,
         status=manager.robot_status(record.serial),
@@ -78,6 +88,13 @@ def robot_view(manager: FleetManager, record: RobotRecord) -> RobotOut:
                 detail=stuck.detail,
             )
             if stuck
+            else None
+        ),
+        quarantine=(
+            QuarantineOut(
+                since_s=quarantine.since_s, reason=quarantine.reason, faults=quarantine.faults
+            )
+            if quarantine
             else None
         ),
         last_seen_s=record.last_seen_s,

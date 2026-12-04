@@ -137,6 +137,7 @@ Every response carries an `X-Request-ID`, which is also in the log lines for tha
 | `DELETE /v1/map/blocks/{node}` | dispatch | Open a node again. |
 | `GET /v1/robots`, `/v1/robots/{serial}` | read | Status, node, battery, current task, errors, and `stuck` while the robot has an order and is not getting anywhere. |
 | `POST /v1/robots/{serial}/pause`, `/resume` | dispatch | Stop a robot where it is, or let it go on. |
+| `POST /v1/robots/{serial}/quarantine`, `/release-quarantine` | dispatch | Take a robot out of service, or put it back. It keeps the order it has but is given no new work, not even a trip to a charger. A robot that reports `fleet.quarantine_after` fatal errors within `fleet.quarantine_window_s` is quarantined by itself. Releasing a robot that is not quarantined is a `409 not_quarantined`. |
 | `POST /v1/robots/{serial}/cancel-order` | dispatch | Take the order away; its task is queued again. |
 | `POST /v1/robots/{serial}/claim` | dispatch | Give a queued task to this robot (`fleet.dispatch: claim`). |
 | `POST /v1/tasks` | dispatch | Create a `PICK_ASSIST` or `TRANSPORT` task. |
@@ -179,7 +180,8 @@ and a button to open one.
 Live updates are on `/ws/events`: a `snapshot` of robots, task counts and closed nodes after
 every tick, and an `event` for every change (`task_state_changed`, `task_priority_changed`,
 `robot_state_changed`, `pick_requested`, `pick_confirmed`, `deadlock_detected`,
-`deadlock_resolved`, `deadlock_unresolved`, `blockage_added`, `blockage_expired`).
+`deadlock_resolved`, `deadlock_unresolved`, `blockage_added`, `blockage_expired`,
+`robot_stuck`, `robot_recovered`, `robot_quarantined`, `robot_released`).
 
 ## Warehouse system integration
 
