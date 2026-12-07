@@ -19,6 +19,7 @@ from cartwright.events import (
     DeadlockUnresolved,
     PickConfirmed,
     PickRequested,
+    RobotStuck,
     TaskStateChanged,
 )
 from cartwright.tasks import TaskState
@@ -29,7 +30,8 @@ if TYPE_CHECKING:
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 _NAME = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]*$")
 _LABEL = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
-ROBOT_STATUSES = ("idle", "working", "charging", "error", "offline")
+ROBOT_STATUSES = ("idle", "working", "charging", "error", "quarantined", "offline")
+STUCK_LEVELS = ("warning", "critical")
 
 
 class MetricsError(ValueError):
@@ -174,6 +176,16 @@ class FleetMetrics:
         self.battery = r.gauge(
             "cartwright_robot_battery_ratio", "Battery charge of a robot, 0 to 1.", ["serial"]
         )
+        self.stuck = r.gauge(
+            "cartwright_robots_stuck",
+            "Robots with an order that are not getting anywhere, by level.",
+            ["level"],
+        )
+        self.stuck_total = r.counter(
+            "cartwright_robot_stuck_total",
+            "Times a robot was reported stuck, by level and reason.",
+            ["level", "reason"],
+        )
         self.deadlocks = r.counter(
             "cartwright_deadlocks_total", "Deadlocks seen by traffic control.", ["outcome"]
         )
@@ -206,6 +218,9 @@ class FleetMetrics:
         manager.bus.subscribe(
             DeadlockUnresolved, lambda e: self.deadlocks.inc(outcome="unresolved")
         )
+        manager.bus.subscribe(
+            RobotStuck, lambda e: self.stuck_total.inc(level=e.level, reason=e.reason)
+        )
         manager.bus.subscribe(PickRequested, lambda e: self.picks_requested.inc())
         manager.bus.subscribe(PickConfirmed, lambda e: self.picks_confirmed.inc())
         r.on_collect(self._collect)
@@ -228,6 +243,11 @@ class FleetMetrics:
                 self.battery.set(record.battery, serial=record.serial)
         for status, count in statuses.items():
             self.robots.set(count, status=status)
+        levels = dict.fromkeys(STUCK_LEVELS, 0)
+        for stuck in manager.health.stuck().values():
+            levels[stuck.level] += 1
+        for level, count in levels.items():
+            self.stuck.set(count, level=level)
         sync_counter(self.ticks, manager.ticks)
         sync_counter(self.rejected, manager.rejected_messages)
         sync_counter(self.handler_errors, manager.bus.handler_errors)

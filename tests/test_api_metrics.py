@@ -1,6 +1,7 @@
 from api_helpers import running_api
 from cartwright import __version__
 from cartwright.allocation import Capabilities
+from cartwright.sim import Fault, FaultKind
 from cartwright.store import SqliteStore
 from cartwright.tasks import Requirements, Task, TaskState
 from fleet_helpers import settings
@@ -115,3 +116,39 @@ def test_links_and_dashboards_are_counted(corridor_wh):
 def test_metrics_need_no_key(corridor_wh):
     with running_api(corridor_wh, dev=False, store=SqliteStore()) as (client, _, _):
         assert client.get("/metrics").status_code == 200
+
+
+def test_stuck_robots_are_counted_and_listed_by_level(corridor_wh):
+    config = settings(fleet={"park_idle": False, "stuck_warning_s": 5, "stuck_critical_s": 15})
+    with running_api(corridor_wh, {"amr-1": "x0y0"}, config=config) as (client, fleet, _):
+        assert 'cartwright_robots_stuck{level="warning"} 0' in scrape(client)
+        client.post("/v1/tasks", json=TRANSPORT)
+        fleet.run(2)
+        fleet.hub.robot("amr-1").inject(
+            Fault(tick=1, serial="amr-1", kind=FaultKind.FATAL, duration=40)
+        )
+        fleet.run_until(lambda: bool(fleet.manager.health.stuck()), max_ticks=30)
+        warning = scrape(client)
+        fleet.run_until(
+            lambda: fleet.manager.health.stuck()["amr-1"].level == "critical", max_ticks=30
+        )
+        critical = scrape(client)
+    assert 'cartwright_robots_stuck{level="warning"} 1' in warning
+    assert 'cartwright_robots_stuck{level="critical"} 0' in warning
+    assert 'cartwright_robots_stuck{level="warning"} 0' in critical
+    assert 'cartwright_robots_stuck{level="critical"} 1' in critical
+    assert 'cartwright_robot_stuck_total{level="warning",reason="error"} 1' in critical
+    assert 'cartwright_robot_stuck_total{level="critical",reason="error"} 1' in critical
+
+
+def test_quarantined_robots_have_their_own_status(corridor_wh):
+    with running_api(corridor_wh, {"amr-1": "x0y0", "amr-2": "x6y0"}, config=NO_PARKING) as (
+        client,
+        fleet,
+        _,
+    ):
+        fleet.run(2)
+        fleet.manager.quarantine_robot("amr-1")
+        lines = scrape(client)
+    assert 'cartwright_robots{status="quarantined"} 1' in lines
+    assert 'cartwright_robots{status="idle"} 1' in lines

@@ -80,8 +80,10 @@ def test_scopes_are_checked_on_every_changing_endpoint(corridor_wh, store):
             client.patch("/v1/tasks/t-00001", json={"priority": 1}, headers=bearer(key)),
             client.post("/v1/tasks/t-00001/cancel", headers=bearer(key)),
             client.post("/v1/tasks/t-00001/confirm", headers=bearer(key)),
+            client.post("/v1/robots/amr-1/quarantine", headers=bearer(key)),
+            client.post("/v1/robots/amr-1/release-quarantine", headers=bearer(key)),
         ]
-    assert [r.status_code for r in attempts] == [403, 403, 403]
+    assert [r.status_code for r in attempts] == [403] * 5
 
 
 def test_an_admin_key_can_do_everything_below_it(corridor_wh, store):

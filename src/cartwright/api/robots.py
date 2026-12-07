@@ -72,6 +72,30 @@ async def resume_robot(serial: str, service: ServiceDep) -> Command:
     return Command(serial=serial, action="resume", action_id=action_id)
 
 
+@router.post("/{serial}/quarantine", response_model=RobotOut, dependencies=[DISPATCH])
+async def quarantine_robot(serial: str, service: ServiceDep) -> RobotOut:
+    """Take the robot out of service. It keeps its current order but gets no new work."""
+    manager = service.manager
+    try:
+        manager.quarantine_robot(serial)
+    except UnknownRobot as exc:
+        raise _unknown_robot(serial) from exc
+    return robot_view(manager, manager.registry.require(serial))
+
+
+@router.post("/{serial}/release-quarantine", response_model=RobotOut, dependencies=[DISPATCH])
+async def release_robot(serial: str, service: ServiceDep) -> RobotOut:
+    """Put a quarantined robot back in service."""
+    manager = service.manager
+    try:
+        released = manager.release_robot(serial)
+    except UnknownRobot as exc:
+        raise _unknown_robot(serial) from exc
+    if not released:
+        raise ApiError(409, "not_quarantined", f"robot {serial} is not quarantined")
+    return robot_view(manager, manager.registry.require(serial))
+
+
 @router.post("/{serial}/cancel-order", response_model=CancelledOrder, dependencies=[DISPATCH])
 async def cancel_order(serial: str, service: ServiceDep) -> CancelledOrder:
     """Drop the robot's current order. Its task goes back to the queue."""

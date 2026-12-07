@@ -76,6 +76,10 @@ log:
 | `fleet.allocation_window` | `32` | How many queued tasks the allocator looks at per tick. |
 | `fleet.park_idle` | `true` | Send idle robots to a free standby cell. |
 | `fleet.order_resend_s` | `8.0` | How long a robot may take to report an order or update before it is sent again. |
+| `fleet.stuck_warning_s` | `30.0` | A robot with an order that makes no progress for this long is reported stuck (warning). |
+| `fleet.stuck_critical_s` | `120.0` | The warning becomes critical after this long. Must be above `stuck_warning_s`. |
+| `fleet.quarantine_after` | `3` | A robot that reports this many fatal errors within `quarantine_window_s` is taken out of service. `0` never does. |
+| `fleet.quarantine_window_s` | `900.0` | The time those fatal errors have to fall in. |
 | `traffic.lookahead` | `4` | Nodes ahead of a robot that are locked and released (1 to 16). |
 | `traffic.side_step_depth` | `6` | How far from its node a robot may step aside to break a deadlock (1 to 20). |
 | `traffic.replan_after` | `3` | Ticks behind a parked robot before a route around it is looked for. |
@@ -131,8 +135,9 @@ Every response carries an `X-Request-ID`, which is also in the log lines for tha
 | `GET /v1/map/blocks` | read | The nodes that are closed for now, who closed them and until when. |
 | `POST /v1/map/blocks` | dispatch | Close a node: `{"node": "x4y0", "ttl_s": 600}`. Without `ttl_s` it stays closed. |
 | `DELETE /v1/map/blocks/{node}` | dispatch | Open a node again. |
-| `GET /v1/robots`, `/v1/robots/{serial}` | read | Status, node, battery, current task, errors. |
+| `GET /v1/robots`, `/v1/robots/{serial}` | read | Status, node, battery, current task, errors, and `stuck` while the robot has an order and is not getting anywhere. |
 | `POST /v1/robots/{serial}/pause`, `/resume` | dispatch | Stop a robot where it is, or let it go on. |
+| `POST /v1/robots/{serial}/quarantine`, `/release-quarantine` | dispatch | Take a robot out of service, or put it back. It keeps the order it has but is given no new work, not even a trip to a charger. A robot that reports `fleet.quarantine_after` fatal errors within `fleet.quarantine_window_s` is quarantined by itself. Releasing a robot that is not quarantined is a `409 not_quarantined`. |
 | `POST /v1/robots/{serial}/cancel-order` | dispatch | Take the order away; its task is queued again. |
 | `POST /v1/robots/{serial}/claim` | dispatch | Give a queued task to this robot (`fleet.dispatch: claim`). |
 | `POST /v1/tasks` | dispatch | Create a `PICK_ASSIST` or `TRANSPORT` task. |
@@ -175,7 +180,8 @@ and a button to open one.
 Live updates are on `/ws/events`: a `snapshot` of robots, task counts and closed nodes after
 every tick, and an `event` for every change (`task_state_changed`, `task_priority_changed`,
 `robot_state_changed`, `pick_requested`, `pick_confirmed`, `deadlock_detected`,
-`deadlock_resolved`, `deadlock_unresolved`, `blockage_added`, `blockage_expired`).
+`deadlock_resolved`, `deadlock_unresolved`, `blockage_added`, `blockage_expired`,
+`robot_stuck`, `robot_recovered`, `robot_quarantined`, `robot_released`).
 
 ## Warehouse system integration
 
@@ -236,6 +242,8 @@ the last tick raised an error.
 | `cartwright_robots` | gauge | `status` |
 | `cartwright_robot_battery_ratio` | gauge | `serial` |
 | `cartwright_robot_links` | gauge | |
+| `cartwright_robots_stuck` | gauge | `level` |
+| `cartwright_robot_stuck_total` | counter | `level`, `reason` |
 | `cartwright_dashboard_clients` | gauge | |
 | `cartwright_deadlocks_total` | counter | `outcome` |
 | `cartwright_picks_requested_total`, `cartwright_picks_confirmed_total` | counter | |
@@ -251,14 +259,14 @@ the last tick raised an error.
 Logs go to stderr, one JSON object per line with `ts`, `level`, `logger`, `msg` and, where known,
 `request_id`, `robot` and `task`. `log.format: text` gives a readable line instead.
 
-A robot's `status` is `offline`, `error`, `working`, `charging` or `idle`. For
+A robot's `status` is `offline`, `error`, `quarantined`, `working`, `charging` or `idle`. For
 `cartwright_deadlocks_total`, `outcome` is `detected` (a cycle of robots waiting on each other),
 `resolved` (a robot stepped aside) or `unresolved` (no robot could step aside when the cycle was
 first seen). An unresolved cycle often clears by itself once other robots move, so look for it
 rising steadily, not for single increments.
 
 Useful to alert on: `cartwright_webhook_queue{state="dead"} > 0`, `cartwright_robots{status="offline"}`
-staying above zero, a steady rise of `cartwright_deadlocks_total{outcome="unresolved"}`, and
+staying above zero, `cartwright_robots_stuck{level="critical"} > 0`, a steady rise of `cartwright_deadlocks_total{outcome="unresolved"}`, and
 `/readyz`.
 
 ## Data

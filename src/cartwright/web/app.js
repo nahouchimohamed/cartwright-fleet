@@ -4,6 +4,7 @@ import { ApiError, apiKey, call, eventsUrl, setApiKey } from "./api.js";
 import { BlockPanel } from "./blocks.js";
 import { clockLabel, describe } from "./events.js";
 import { MapView, batteryColor } from "./map.js";
+import { stuckNote } from "./robots.js";
 import { TASK_EVENTS, TaskTable } from "./tasks.js";
 
 const MAX_EVENTS = 60;
@@ -76,7 +77,14 @@ function renderRobots() {
     const row = element("tr", robot.serial === state.selected ? "selected" : "");
     row.dataset.serial = robot.serial;
     row.append(element("td", "", robot.serial));
-    row.append(element("td", `status status-${robot.status}`, robot.status));
+    const status = element("td", `status status-${robot.status}`, robot.status);
+    const note = stuckNote(robot);
+    if (note) {
+      const badge = element("span", `stuck stuck-${note.level}`, note.label);
+      badge.title = note.text;
+      status.append(" ", badge);
+    }
+    row.append(status);
     const level = robot.battery == null ? null : Math.round(robot.battery * 100);
     const cell = element("td");
     if (level !== null) {

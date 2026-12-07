@@ -4,7 +4,17 @@ import pytest
 
 import cartwright.cli as cli
 from cartwright.cli import main
-from cartwright.sim import Scenario, ScenarioRun, run_scenario, start_nodes
+from cartwright.sim import (
+    Fault,
+    FaultKind,
+    FaultPlan,
+    LinkQuality,
+    LossyHub,
+    Scenario,
+    ScenarioRun,
+    run_scenario,
+    start_nodes,
+)
 from cartwright.sim.scenarios import percentile
 
 SMALL = Scenario(robots=3, tasks=12, seed=1)
@@ -86,6 +96,25 @@ class TestScenarioRun:
     def test_a_run_stops_at_the_tick_limit(self, demo_wh):
         result = run_scenario(demo_wh, Scenario(robots=1, tasks=30, seed=1, max_ticks=50))
         assert result.ticks == 50 and result.completed < 30
+
+    def test_a_scenario_can_run_over_a_hub_of_its_own(self, demo_wh):
+        # Robots whose first messages are lost are not known to the manager yet, and the run
+        # has to cope with that.
+        hub = LossyHub(up=LinkQuality(drop=0.5), seed=3)
+        run = ScenarioRun(demo_wh, Scenario(robots=2, tasks=4, max_ticks=30), hub=hub)
+        while not run.done:
+            run.step()
+        assert run.fleet.hub is hub and hub.up.dropped > 0
+
+    def test_a_scenario_can_inject_faults(self, demo_wh):
+        plan = FaultPlan([Fault(3, "amr-01", FaultKind.OFFLINE, 5)])
+        run = ScenarioRun(demo_wh, Scenario(robots=1, tasks=2, max_ticks=20), faults=plan)
+        robot = run.fleet.hub.robot("amr-01")
+        seen = []
+        for _ in range(10):
+            run.step()
+            seen.append(robot.offline)
+        assert seen == [False, False, True, True, True, True, True, False, False, False]
 
     def test_the_run_can_be_stepped_by_hand(self, demo_wh):
         run = ScenarioRun(demo_wh, SMALL)

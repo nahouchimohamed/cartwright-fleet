@@ -102,6 +102,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .swatch.pick-bay, .swatch.working { background: #3b6fd4; }
 .swatch.idle { background: #7b8aa0; }
 .swatch.error { background: #d94f4f; }
+.swatch.quarantined { background: #8a5cd0; }
 .swatch.closed { background: rgba(201, 122, 26, 0.35); border: 1px solid #c97a1a; }
 
 .notice {
@@ -175,7 +176,18 @@ table.tasks { width: 100%; border-collapse: collapse; }
 .status-working { color: var(--accent); }
 .status-charging { color: var(--ok); }
 .status-error { color: var(--bad); }
+.status-quarantined { color: #8a5cd0; }
 .status-offline { color: var(--muted); }
+.stuck {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 8px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.stuck-warning { background: var(--warn); }
+.stuck-critical { background: var(--bad); }
 
 .battery {
   display: inline-block;

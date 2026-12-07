@@ -3,13 +3,7 @@ from cartwright.map import Station, Warehouse, Zone
 from cartwright.protocol.enums import Topic
 from cartwright.sim import SimRobot
 from cartwright.tasks import Task, TaskKind, TaskState
-from fleet_helpers import OrderAudit, events_of, make_fleet, nodes_of, run_audited, settings
-
-
-def yard(chargers=("x0y1", "x2y1"), standby=("x7y1", "x8y1")):
-    stations = [Station(f"charger-{i}", "charger", n) for i, n in enumerate(chargers, 1)]
-    stations += [Station(f"standby-{i}", "standby", n) for i, n in enumerate(standby, 1)]
-    return Warehouse("yard", ["." * 9, "." * 9], stations=stations)
+from fleet_helpers import OrderAudit, events_of, make_fleet, nodes_of, run_audited, settings, yard
 
 
 def low(serial="amr-1", battery=0.2):

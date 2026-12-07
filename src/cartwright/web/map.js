@@ -12,6 +12,7 @@ export const STATUS_COLORS = {
   working: "#3b6fd4",
   charging: "#2e9e5b",
   error: "#d94f4f",
+  quarantined: "#8a5cd0",
   offline: "#555b66",
 };
 const DIRECTIONS = { E: [1, 0], S: [0, 1], W: [-1, 0], N: [0, -1] };

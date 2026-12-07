@@ -28,6 +28,7 @@ from cartwright.events import (
     TaskPriorityChanged,
     TaskStateChanged,
 )
+from cartwright.fleet.health import StuckWatch
 from cartwright.fleet.orders import (
     DEFAULT_MANUFACTURER,
     OrderBuilder,
@@ -37,6 +38,7 @@ from cartwright.fleet.orders import (
 )
 from cartwright.fleet.outbound import Outbound
 from cartwright.fleet.policies import IdlePolicy
+from cartwright.fleet.quarantine import OPERATOR, Quarantine, QuarantineBook
 from cartwright.fleet.registry import RobotRecord, RobotRegistry
 from cartwright.logging import get_logger, log_context
 from cartwright.map import MapError, Warehouse
@@ -155,8 +157,9 @@ class Dispatch:
     """Pick actions the picker was already asked to confirm."""
     confirmed: set[str] = field(default_factory=set)
     """Pick actions with a ``confirmPick`` on its way to the robot."""
-    confirms: dict[str, str] = field(default_factory=dict)
-    """Instant action id to the pick action it confirms, until the robot reports the outcome."""
+    confirms: dict[str, tuple[str, float]] = field(default_factory=dict)
+    """Instant action id to the pick action it confirms and when it was sent, until the robot
+    reports the outcome."""
     stopping_since_s: float | None = None
     """Set while the robot is told to drop the order because a closed node lies in its base."""
 
@@ -203,7 +206,14 @@ class FleetManager:
         self._instant_seq = 0
         self._out: list[Outbound] = []
         self._orphans: dict[str, tuple[str, float]] = {}
+        self._linked: dict[str, bool] = {}
+        self._returned: dict[str, float] = {}
+        """When each robot last came back after being offline."""
+        self._pauses: dict[str, tuple[bool, float]] = {}
+        """Robots an operator paused or resumed: the wanted state and when it was last sent."""
         self.policy = IdlePolicy(self)
+        self.health = StuckWatch(self)
+        self.quarantine = QuarantineBook(self)
         self._parking = sum(len(wh.stations_of(kind)) for kind in PARKING_KINDS)
         self._robots_seen = 0
 
@@ -401,7 +411,7 @@ class FleetManager:
         instant_id = self.send_instant(
             task.robot, InstantActionType.CONFIRM_PICK, actionId=action.action_id
         )
-        dispatch.confirms[instant_id] = action.action_id
+        dispatch.confirms[instant_id] = (action.action_id, self.now_s)
         return True
 
     def _waiting_pick(self, task: Task) -> tuple[Dispatch, Action, Stop] | None:
@@ -456,12 +466,24 @@ class FleetManager:
     def pause(self, serial: str) -> str:
         """Stop the robot where it is (``startPause``). It keeps its order and its locks."""
         self.registry.require(serial)
+        self._pauses[serial] = (True, self.now_s)
         return self.send_instant(serial, InstantActionType.START_PAUSE)
 
     def resume(self, serial: str) -> str:
         """Let a paused robot drive on (``stopPause``)."""
         self.registry.require(serial)
+        self._pauses[serial] = (False, self.now_s)
         return self.send_instant(serial, InstantActionType.STOP_PAUSE)
+
+    def quarantine_robot(self, serial: str) -> Quarantine:
+        """Take a robot out of service: it is given no new work until :meth:`release_robot`."""
+        self.registry.require(serial)
+        return self.quarantine.hold(serial, OPERATOR)
+
+    def release_robot(self, serial: str) -> bool:
+        """Put a quarantined robot back in service. False when it was not quarantined."""
+        self.registry.require(serial)
+        return self.quarantine.release(serial)
 
     def cancel_order(self, serial: str) -> Task | None:
         """Take the order away from ``serial``. Its task goes back to the queue.
@@ -524,6 +546,49 @@ class FleetManager:
         self.rejected_messages += 1
         with log_context(robot=serial):
             log.warning("message rejected: %s", why)
+
+    # -- links --------------------------------------------------------------------------------
+
+    def overdue(self, serial: str, sent_at_s: float) -> bool:
+        """Whether a message sent to ``serial`` at ``sent_at_s`` should have been answered.
+
+        That is the case once ``fleet.order_resend_s`` has passed, and at once when the robot has
+        been offline since: nothing sent to it meanwhile arrived. Callers still check what the
+        robot reports before they send anything again.
+        """
+        if self.now_s - sent_at_s >= self.settings.fleet.order_resend_s:
+            return True
+        return self._returned.get(serial, float("-inf")) > sent_at_s
+
+    def _track_links(self) -> None:
+        """Notice robots that are back after being offline and bring them up to date."""
+        for record in self.registry.records():
+            if record.last_seen_s is None:
+                continue
+            online = record.online
+            was_online = self._linked.get(record.serial)
+            self._linked[record.serial] = online
+            if online and was_online is False:
+                self._returned[record.serial] = self.now_s
+                with log_context(robot=record.serial):
+                    log.info("robot is back, asking for its state")
+                self.send_instant(record.serial, InstantActionType.STATE_REQUEST)
+
+    def _sync_pauses(self) -> None:
+        """Send ``startPause`` or ``stopPause`` again until the robot reports the wanted state."""
+        for serial in sorted(self._pauses):
+            wanted, sent_at_s = self._pauses[serial]
+            record = self.registry.get(serial)
+            if record is None or not record.online or record.state is None:
+                continue
+            if bool(record.state.paused) == wanted:
+                del self._pauses[serial]
+            elif self.overdue(serial, sent_at_s):
+                with log_context(robot=serial):
+                    log.warning("robot has not %s, asking again", "paused" if wanted else "resumed")
+                action = InstantActionType.START_PAUSE if wanted else InstantActionType.STOP_PAUSE
+                self.send_instant(serial, action)
+                self._pauses[serial] = (wanted, self.now_s)
 
     # -- blockages ----------------------------------------------------------------------------
 
@@ -595,9 +660,13 @@ class FleetManager:
         for serial in self.registry.sweep(now_s):
             with log_context(robot=serial):
                 log.warning("robot went silent")
+        self._track_links()
         self._check_parking()
         self._update_blockages()
         self._sync_robots()
+        self._sync_pauses()
+        self.health.check()
+        self.quarantine.check()
         self.policy.supervise_charging()
         self.policy.send_low_robots_to_charge()
         self._allocate()
@@ -694,7 +763,7 @@ class FleetManager:
         with log_context(robot=serial, task=task.id):
             if not self._follow(serial, dispatch, index, state.last_node_id):
                 return
-            self._review_confirmations(dispatch, state)
+            self._review_confirmations(serial, dispatch, state)
             self._advance_stops(dispatch, task, state, index)
             if dispatch.done == len(dispatch.stop_nodes):
                 self._finish(serial, dispatch, task)
@@ -737,10 +806,11 @@ class FleetManager:
             dispatch.done += 1
         task.stop_index = dispatch.done
 
-    def _review_confirmations(self, dispatch: Dispatch, state: State) -> None:
-        """Forget confirmations the robot has answered; a refused one can be sent again."""
+    def _review_confirmations(self, serial: str, dispatch: Dispatch, state: State) -> None:
+        """Forget confirmations the robot has answered. A refused one can be sent again, and one
+        nobody answered is sent again once the robot should have replied: it was lost."""
         statuses = {item.action_id: item.action_status for item in state.action_states}
-        for instant_id, pick_id in list(dispatch.confirms.items()):
+        for instant_id, (pick_id, sent_at_s) in list(dispatch.confirms.items()):
             status = statuses.get(instant_id)
             if status is ActionStatus.FINISHED:
                 del dispatch.confirms[instant_id]
@@ -748,6 +818,13 @@ class FleetManager:
                 log.warning("robot refused to confirm pick %s", pick_id)
                 dispatch.confirmed.discard(pick_id)
                 del dispatch.confirms[instant_id]
+            elif statuses.get(pick_id) is not ActionStatus.RUNNING:
+                del dispatch.confirms[instant_id]
+            elif self.overdue(serial, sent_at_s):
+                log.warning("pick %s is still waiting, confirming it again", pick_id)
+                del dispatch.confirms[instant_id]
+                again = self.send_instant(serial, InstantActionType.CONFIRM_PICK, actionId=pick_id)
+                dispatch.confirms[again] = (pick_id, self.now_s)
 
     def _ask_for_pick(self, serial: str, dispatch: Dispatch, task: Task) -> None:
         waiting = self._waiting_pick(task)
@@ -778,10 +855,15 @@ class FleetManager:
     # -- allocation ---------------------------------------------------------------------------
 
     def idle_robots(self) -> list[RobotRecord]:
-        """Robots that can take work: connected, tracked, done with their order, not charging."""
+        """Robots that can take work: connected, tracked, done with their order, not charging.
+
+        A quarantined robot is none of them.
+        """
         found = []
         for record in self.registry.online():
             if record.state is None or record.serial in self._dispatch:
+                continue
+            if record.serial in self.quarantine:
                 continue
             if self.policy.holds(record.serial) or record.charging:
                 continue
@@ -975,7 +1057,7 @@ class FleetManager:
             self._send(serial, dispatch, order, end)
             return
         reported = self._reported_update(serial, dispatch)
-        overdue = self._overdue(dispatch, reported)
+        overdue = self._overdue(serial, dispatch, reported)
         if end > dispatch.sent_end or dispatch.route_changed:
             if end < dispatch.sent_end:
                 with log_context(robot=serial):
@@ -1033,7 +1115,7 @@ class FleetManager:
             del dispatch.history[update_id]
         return held
 
-    def _overdue(self, dispatch: Dispatch, reported: int | None) -> int | None:
+    def _overdue(self, serial: str, dispatch: Dispatch, reported: int | None) -> int | None:
         """The update the robot holds when it should hold a later one by now, else ``None``.
 
         A message can be lost without the manager noticing, and nothing else would be sent
@@ -1043,7 +1125,7 @@ class FleetManager:
             return None
         if reported >= dispatch.sent.order_update_id:
             return None
-        if self.now_s - dispatch.sent_at_s < self.settings.fleet.order_resend_s:
+        if not self.overdue(serial, dispatch.sent_at_s):
             return None
         return reported
 
@@ -1075,6 +1157,8 @@ class FleetManager:
             return "offline"
         if record.fatal_error:
             return "error"
+        if serial in self.quarantine:
+            return "quarantined"
         if serial in self._dispatch:
             return "working"
         if record.charging or self.policy.holds(serial):
