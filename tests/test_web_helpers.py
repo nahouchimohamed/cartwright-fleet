@@ -202,6 +202,13 @@ def test_a_release_says_how_long_the_robot_was_out(seconds, expected):
     assert text == f"amr-03 back in service after {expected}"
 
 
+def test_every_robot_status_has_a_colour_on_the_map():
+    from cartwright.metrics import ROBOT_STATUSES
+
+    colours = run_js("return map.STATUS_COLORS;")
+    assert sorted(colours) == sorted(ROBOT_STATUSES)
+
+
 def test_an_unknown_event_is_worded_from_its_kind():
     text = run_js('return events.describe({ kind: "robot_got_lost", at_s: 0 });')
     assert text == "robot got lost"
