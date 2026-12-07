@@ -1,6 +1,6 @@
 # Cartwright
 
-[![ci](https://github.com/nahouchimohamed/cartwright/actions/workflows/ci.yml/badge.svg)](https://github.com/nahouchimohamed/cartwright/actions/workflows/ci.yml)
+[![ci](https://github.com/nahouchimohamed/cartwright-fleet/actions/workflows/ci.yml/badge.svg)](https://github.com/nahouchimohamed/cartwright-fleet/actions/workflows/ci.yml)
 
 Fleet manager for pick-assist warehouse robots. It takes orders from a warehouse management system
 (WMS), decides which robot does what, keeps the robots out of each other's way, and tells the WMS
